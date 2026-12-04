@@ -27,6 +27,14 @@ def make_env(spec, budget):
         from .robotics_env import make_env as robotics_env
 
         return robotics_env(spec, budget)
+    if spec["family"] == "deformable_dense":
+        raise NotImplementedError(
+            "Primitive PyFlex data/training is supported; closed-loop evaluation requires the separately validated primitive simulator bridge"
+        )
+    if spec["family"] == "deformable":
+        from .deformable_env import DeformableEnv
+
+        return DeformableEnv(spec, budget)
     if spec["family"] == "d4rl_maze":
         from .legacy_maze import make_env as legacy_env
 
@@ -69,6 +77,11 @@ def validate_action_semantics(env, spec):
             or not np.isclose(action.dt, 1 / base.control_hz)
         ):
             raise ValueError("Push-T relative command scale/control interval mismatch")
+    elif family == "deformable":
+        if action.kinds != ("push",) * 4 or not np.allclose(action.scale, 1.0):
+            raise ValueError(
+                "Deformable actions are native [start_x,start_z,end_x,end_z] complete pushes"
+            )
     elif family == "pointmaze":
         from ogbench.locomaze.point import PointEnv
 
@@ -135,6 +148,8 @@ def restore(env, spec, start, goal, seed):
     env.reset(seed=int(seed), options={"variation": []})
     if family == "robotics":
         base.set_task(start)
+    elif family == "deformable":
+        base.set_task(row_value(start, "state"), row_value(goal, "state"))
     elif family == "pusht":
         base._set_state(row_value(start, "state"))
         base._set_goal_state(row_value(goal, "state"))
@@ -192,6 +207,8 @@ def state_info(env, family):
         # Only the explicitly declared wrist RGB and measured robot pose. XML,
         # object poses, contacts and simulator reset state never reach a policy.
         return base.policy_observations()
+    if family == "deformable":
+        return {"state": base.state.reshape(-1).copy(), "proprio": np.zeros(1, np.float32)}
     if family == "pusht":
         state = np.asarray(base._get_obs())
         return {"state": state, "proprio": np.concatenate((state[:2], state[-2:]))}
@@ -241,6 +258,8 @@ def success(env, family):
     base = env.unwrapped
     if family == "robotics":
         return bool(base.report["success"])
+    if family == "deformable":
+        return base.success()
     if family == "pusht":
         return bool(base.eval_state(base.goal_state, base._get_obs())[0])
     if family == "tworoom":

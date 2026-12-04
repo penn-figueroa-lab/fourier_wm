@@ -190,6 +190,17 @@ def _prepare_download(environment, output, *, catalog, split, resume, limit):
         return import_ogbench_pointmaze(output / "raw", output, resume=resume, limit=limit)
     entries = dataset_catalog()
     entry = entries.get(catalog, {})
+    if (
+        entry.get("format") == "dinowm_deformable"
+        and entry.get("environment") == environment["name"]
+    ):
+        if split not in {None, "train"} or limit is not None:
+            raise ValueError(
+                "Deformable releases prepare the complete original train/validation episode split"
+            )
+        from .deformable import prepare_release
+
+        return prepare_release(entry, environment, output, catalog, resume=resume)
     if entry.get("format") == "lance" and entry.get("environment") == environment["name"]:
         if limit is not None or split not in {None, "train"}:
             raise ValueError("Lance releases prepare complete train/validation/test episode splits")

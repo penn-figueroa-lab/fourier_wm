@@ -43,6 +43,9 @@ def main(argv=None):
     )
     parser.add_argument("--episodes", type=int)
     parser.add_argument(
+        "--parent-budget", type=int, help="Maximum source parents in one dense replay job"
+    )
+    parser.add_argument(
         "--resume-data",
         action="store_true",
         help="Resume an interrupted dataset conversion at its last complete episode",
@@ -102,6 +105,7 @@ def main(argv=None):
             "expected_sha256",
             "split",
             "episodes",
+            "parent_budget",
             "catalog",
             "archive",
         ):
@@ -211,6 +215,59 @@ def main(argv=None):
                 )
             )
             return
+        if env["family"] == "deformable_dense":
+            if not args.collect or args.catalog not in {None, "custom"}:
+                parser.error(
+                    "Dense PyFlex replay requires --collect and the verified native data root in --source"
+                )
+            from .dense_deformable import prepare_dense
+
+            print(
+                json.dumps(
+                    prepare_dense(
+                        args.source,
+                        args.output,
+                        env,
+                        resume=args.resume_data,
+                        limit=args.episodes,
+                        parent_budget=args.parent_budget,
+                    ),
+                    indent=2,
+                )
+            )
+            return
+        if env["family"] == "deformable":
+            if (
+                args.collect
+                or args.archive
+                or args.source_url
+                or args.revision
+                or args.expected_sha256
+                or args.catalog not in {None, env["dataset"]}
+            ):
+                parser.error(
+                    "Deformable import uses pinned split ZIPs in --source; omit collection/manual provenance options"
+                )
+            from .deformable import prepare_release
+            from .data import dataset_catalog
+
+            if args.episodes is not None or args.split != "train":
+                parser.error("Deformable import prepares the complete train/validation split")
+            entry = dataset_catalog()[env["dataset"]]
+            print(
+                json.dumps(
+                    prepare_release(
+                        entry,
+                        env,
+                        args.output,
+                        env["dataset"],
+                        raw=args.source,
+                        resume=args.resume_data,
+                    ),
+                    indent=2,
+                )
+            )
+            return
         if args.catalog == "ogbench_pointmaze_navigate":
             if env["name"] != "pointmaze" or args.collect:
                 parser.error(
@@ -288,6 +345,17 @@ def main(argv=None):
             "machine": cfg.machine.name,
             "upstream_verification": verify_upstream(),
         }
+        if cfg.environment.family == "deformable":
+            import importlib.util
+
+            report["deformable"] = {
+                "dataset_import": "supported without PyFlex",
+                "native_action": "complete push [start_x,start_z,end_x,end_z]",
+                "fourier_training": "requires dense commanded-motion replay",
+                "pyflex_importable": importlib.util.find_spec("pyflex") is not None,
+                "simulator_root": os.environ.get("DINO_WM_ROOT"),
+                "simulator_gpu_validation": "not established by this doctor check",
+            }
         for hook in entry_points(group="fourier_wm.before_command"):
             hook.load()(args, cfg)
         for hook in entry_points(group="fourier_wm.doctor"):

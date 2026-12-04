@@ -90,7 +90,7 @@ def prepare_manifest(
     adapter = ActionAdapter(environment["action"])
     raw = ds.get_col_data("action")
     q = ds.get_col_data(adapter.spec.position_key) if adapter.state_dependent else None
-    converted = (adapter.to_model(raw, q))
+    converted = raw if environment["family"] == "deformable" else adapter.to_model(raw, q)
     terminals = np.asarray(ds.offsets) + np.asarray(ds.lengths) - 1
     valid = np.isfinite(converted).all(-1)
     invalid = np.flatnonzero(~valid)
@@ -130,6 +130,11 @@ def prepare_manifest(
                 raise ValueError(
                     "Lance view requires its verified immutable source and episode selection"
                 )
+        elif entry.get("format") == "dinowm_deformable":
+            from .deformable import verify_origin
+
+            verify_origin(entry, origin, split, len(ds.lengths), base=path.parent)
+            verified = True
         if not verified and archive:
             if file_hash(archive) != entry["archive_sha256"]:
                 raise ValueError("Compressed source differs from the author release checksum")
@@ -186,7 +191,9 @@ def prepare_manifest(
             "outside_declared_space": int(outside.sum()),
             "training_actions_clipped": False,
         },
-        "conversion": ("lazy_dense_before_subsampling"),
+        "conversion": "native_push_endpoints_preserved"
+        if environment["family"] == "deformable"
+        else "lazy_dense_before_subsampling",
         "native_data_modified": False,
         "catalog": proof,
         "collection_settings": collection,
@@ -208,6 +215,16 @@ def prepare_manifest(
             "split_policy",
             "fixed disjoint episode holdout: 90% train, 5% validation, 5% test; no image/action rewrite",
         )
+    if origin and origin.get("format") == "deformable_dense":
+        result["collection_settings"] = {
+            "kind": "project_dense_replay",
+            **environment["collection"],
+        }
+        result["split_policy"] = (
+            "Original parent-episode holdout; derived windows never cross splits"
+        )
+        result["image_preprocessing"]["source_images_preserved"] = False
+        result["image_preprocessing"]["rendered_from_physics"] = True
     result["identity"] = fingerprint({k: v for k, v in result.items() if k != "path"})
     output = Path(output)
     if output.exists():
@@ -233,11 +250,25 @@ def read_manifest(path, *, verify=True):
         raise ValueError("Dataset content differs from the verified manifest")
     if verify and value.get("origin"):
         origin = value["origin"]
-        source = Path(origin["path"])
-        if not source.is_absolute():
-            source = Path(path).resolve().parent / source
-        if tree_hash(source) != origin["sha256"]:
-            raise ValueError("Dataset source content differs from its pinned release")
+        if origin.get("format") == "dinowm_deformable":
+            from .deformable import verify_origin
+
+            verify_origin(
+                dataset_catalog()[value["catalog"]["id"]],
+                origin,
+                value["split"],
+                value["episodes"],
+                base=Path(value["path"]).parent,
+            )
+        elif origin.get("format") == "deformable_dense":
+            if file_hash(Path(value["path"]).parent / origin["path"]) != origin["sha256"]:
+                raise ValueError("Dense replay receipt differs from its manifest")
+        else:
+            source = Path(origin["path"])
+            if not source.is_absolute():
+                source = Path(path).resolve().parent / source
+            if tree_hash(source) != origin["sha256"]:
+                raise ValueError("Dataset source content differs from its pinned release")
     if verify:
         for dependency in value.get('origin',{}).get('dependencies',[]):
             target=Path(dependency['path'])

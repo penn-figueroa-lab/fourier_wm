@@ -574,6 +574,15 @@ def evaluate(cfg):
         from .robotics import validate_evaluation_split
 
         validate_evaluation_split(manifest, cfg.protocol)
+    if envspec["family"] == "deformable":
+        if cfg.planner.name != "cem" or cfg.protocol.feedback:
+            raise ValueError(
+                "Complete-push deformable benchmarks support native-action CEM, not primitive SQP/TV-LQR"
+            )
+        if manifest["split"] != "validation":
+            raise ValueError(
+                "Deformable project evaluation requires the held-out validation manifest"
+            )
     if (
         envspec.get("observation_keys") == ["pixels"]
         and envspec["family"] == "pointmaze"
@@ -646,6 +655,12 @@ def evaluate(cfg):
 
     model = load_pretrained(checkpoint).to(cfg.machine.device).eval().requires_grad_(False)
     metadata = checkpoint_metadata(model, checkpoint, envspec)
+    if envspec["family"] == "deformable" and (
+        metadata["model_family"] == "fourier" or metadata["action_block"] != 1
+    ):
+        raise ValueError(
+            "Deformable release evaluation requires a native complete-push baseline checkpoint with action_block=1"
+        )
     if paper and metadata["action_block"] != 5:
         raise ValueError("Paper evaluation requires a five-primitive-step action block")
     expected_action = envspec["action"]
@@ -780,6 +795,9 @@ def evaluate(cfg):
                     "observation_to_action_seconds": latencies,
                     "initial_plan_sha256": getattr(policy, "initial_plan_hashes", [None])[-1],
                 }
+                if envspec["family"] == "deformable":
+                    record["chamfer_distance"] = env.unwrapped.chamfer()
+                    record["time_unit"] = "complete_push"
                 if envspec["family"] == "scene":
                     cubes, buttons, drawer, window = env.unwrapped._compute_successes()
                     record["object_success"] = {

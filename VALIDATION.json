@@ -1,7 +1,7 @@
 {
   "schema_version": 3,
   "date": "2026-12-04",
-  "checked_utc": "2026-12-04T21:58:02.781888+00:00",
+  "checked_utc": "2026-12-04T22:06:21.175669+00:00",
   "scope": "Reviewed public working-tree portability and complete CPU regression suite. This is not a fresh reproduction of benchmark tables or full GPU qualification.",
   "release_ready": false,
   "upstream": {
@@ -22,8 +22,8 @@
       "passed": true
     },
     "test_discovery": {
-      "command": "python -m pytest --collect-only -q",
-      "collected": 388,
+      "command": "python -m pytest -q -ra (includes collection)",
+      "collected": 396,
       "collection_errors": 0
     },
     "targeted_cpu_regressions": {
@@ -42,23 +42,23 @@
       ]
     },
     "public_source_screening": {
-      "paths_scanned": 500,
+      "paths_scanned": 509,
       "credential_pattern_findings": 0,
       "personal_account_or_cluster_path_findings": 0,
       "note": "Pattern screening is not a guarantee that every possible secret is recognizable."
     },
     "full_cpu_regressions": {
       "command": "python -m pytest -q -ra",
-      "passed": 387,
+      "passed": 395,
       "failed": 0,
       "skipped": 1,
       "skip_reason": "CUDA-only numerical test intentionally skipped with GPUs hidden",
-      "warnings": 223,
-      "seconds": 201.45,
-      "log_sha256": "289472c4cbf815606ef3cbe6eff5f85673e1f16a8134bd614be0b32c0e50bc53"
+      "warnings": 222,
+      "seconds": 203.83,
+      "log_sha256": "b7d13544c8333a053bc2d076cfce1a3de626af40ff9867d31aebfa2e8fd814a2"
     },
     "python_syntax": {
-      "parsed_modules": 94,
+      "parsed_modules": 98,
       "syntax_errors": 0
     },
     "installer_syntax": {
@@ -69,6 +69,17 @@
       "path": "docs/ci/portable-checks.yml",
       "enabled": false,
       "reason": "Repository OAuth authorization lacks the separate workflow permission"
+    },
+    "deformable_integration": {
+      "passed": 8,
+      "failed": 0,
+      "seconds": 2.52,
+      "scope": "Native-push/primitive semantics, dense execution gate, relocatable provenance and composite dependencies, deterministic simulator-bridge contracts; no native PyFlex execution."
+    },
+    "existing_configuration_parity": {
+      "configurations": 120,
+      "differences": 0,
+      "excluded_new_field": "preparation.parent_budget=null"
     }
   },
   "test_environment": {
@@ -82,7 +93,8 @@
     "gpu_work_started": false,
     "HF_HUB_OFFLINE": "1",
     "TRANSFORMERS_OFFLINE": "1",
-    "WANDB_MODE": "offline"
+    "WANDB_MODE": "offline",
+    "PYTHONPATH": "src:stable-worldmodel"
   },
   "limitations": [
     "The complete native-simulator benchmark matrix, model training, and GPU speed measurements were not rerun for this publication check.",
@@ -98,8 +110,14 @@
     "Robotics export supports optional feedback and horizon telemetry on valid minimal CEM policies, matching generic evaluator defaults; complete command-budget tests pass."
   ],
   "tested_python_source_identity": {
-    "files": 94,
-    "path_and_sha256_digest": "f738f9007e8a0f42acfe51ca0b44228060821f9af82695ba1074d6fc088937a7",
+    "files": 98,
+    "path_and_sha256_digest": "d098c8654581018f3dc4ac0e8cf088a17dbdaf332fa5fce0e2551dd7baa7a46d",
     "algorithm": "SHA256 over ordered relative path + NUL + binary SHA256(file), source modules then tests"
+  },
+  "upstream_integration": {
+    "publication_base": "cbe95b7",
+    "merged_origin_main": "3c25040060d0e15a127643ccf59b135f913584cc",
+    "preserved": "Rope/Granular endpoint import, dense primitive replay, source/parent split verification and allocated driver library handling.",
+    "native_pyflex_gpu_qualification": "Not run; dense closed-loop evaluation still explicitly unavailable."
   }
 }

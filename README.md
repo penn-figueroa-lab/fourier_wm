@@ -45,7 +45,7 @@ fourier-wm eval --environment tworoom run_name=tworoom_fourier_s42_cem \
   dataset.manifest="$FOURIER_DATA/tworoom/train.json"
 ```
 
-`--model` selects `lewm`, `dinowm`, `linear`, `bilinear`, `fourier`, or `fourier_bilinear`. DINO image-only and proprioceptive campaigns are generated as distinct configurations. Supported adapters also cover Push-T, Cube, Scene and selected manipulator releases; see [datasets](docs/datasets.md).
+`--model` selects `lewm`, `dinowm`, `linear`, `bilinear`, `fourier`, or `fourier_bilinear`. DINO image-only and proprioceptive campaigns are generated as distinct configurations. Supported adapters also cover Push-T, Cube, Scene and selected manipulator releases; see [datasets](docs/datasets.md). Rope/Granular native-push import and dense primitive replay are also preserved; see [their distinct protocols and limitations](docs/deformable.md).
 
 ## Square and Can campaigns
 
