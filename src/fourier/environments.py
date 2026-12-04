@@ -23,6 +23,10 @@ def button_state(row, index):
 
 
 def make_env(spec, budget):
+    if spec["family"] == "robotics":
+        from .robotics_env import make_env as robotics_env
+
+        return robotics_env(spec, budget)
     if spec["family"] == "deformable_dense":
         raise NotImplementedError(
             "Primitive PyFlex data/training is supported; closed-loop evaluation requires the separately validated primitive simulator bridge"
@@ -36,7 +40,7 @@ def make_env(spec, budget):
 
         return legacy_env(budget)
     import gymnasium as gym
-    import stable_worldmodel  # registers upstream environments
+    import stable_worldmodel  # noqa: F401 -- registers upstream environments
 
     env = gym.make(
         spec["id"], render_mode="rgb_array", max_episode_steps=budget, **spec.get("kwargs", {})
@@ -60,7 +64,13 @@ def validate_action_semantics(env, spec):
         env.action_space.high, action.high
     ):
         raise ValueError("Environment native action bounds differ from configuration")
-    if family == "pusht":
+    if family == "robotics":
+        from .robotics import validate_controller
+
+        if base.report is None:
+            raise ValueError("Restore a recorded robotics task before checking its controller")
+        validate_controller(base.report["native_metadata"], spec)
+    elif family == "pusht":
         if (
             not base.relative
             or not np.allclose(action.scale, base.action_scale)
@@ -128,8 +138,17 @@ def validate_action_semantics(env, spec):
 def restore(env, spec, start, goal, seed):
     """Restore physical state and goal without taking an unrecorded action."""
     family, base = spec["family"], env.unwrapped
+    if family == "cube":
+        # The pinned SWM CubeEnv.reset accepts seed but does not forward it to
+        # ManipSpaceEnv.reset. Seed Gym's native RNG explicitly before that
+        # call; state/goal restoration and the pinned upstream source stay intact.
+        import gymnasium as gym
+
+        gym.Env.reset(base, seed=int(seed))
     env.reset(seed=int(seed), options={"variation": []})
-    if family == "deformable":
+    if family == "robotics":
+        base.set_task(start)
+    elif family == "deformable":
         base.set_task(row_value(start, "state"), row_value(goal, "state"))
     elif family == "pusht":
         base._set_state(row_value(start, "state"))
@@ -184,6 +203,10 @@ def restore(env, spec, start, goal, seed):
 
 def state_info(env, family):
     base = env.unwrapped
+    if family == "robotics":
+        # Only the explicitly declared wrist RGB and measured robot pose. XML,
+        # object poses, contacts and simulator reset state never reach a policy.
+        return base.policy_observations()
     if family == "deformable":
         return {"state": base.state.reshape(-1).copy(), "proprio": np.zeros(1, np.float32)}
     if family == "pusht":
@@ -233,6 +256,8 @@ def state_info(env, family):
 
 def success(env, family):
     base = env.unwrapped
+    if family == "robotics":
+        return bool(base.report["success"])
     if family == "deformable":
         return base.success()
     if family == "pusht":

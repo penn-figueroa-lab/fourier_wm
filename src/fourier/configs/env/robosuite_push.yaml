@@ -1,0 +1,26 @@
+# VP2/iVideoGPT data protocol. Native scored control requires the pinned publisher VP2 simulator fork.
+environment:
+  name: robosuite_push
+  id: VP2/PushCenterMulti
+  family: robotics
+  kwargs: {source_kind: vp2, task: PushCenterMulti}
+  image_size: 256
+  observation_keys: [pixels]
+  rendering: {camera: agentview_shift_2, convention: released_source_bytes, simulator: pinned_vp2_igibson}
+  action:
+    kinds: [delta, delta, delta, command]
+    scale: [0.05, 0.05, 0.05, 1.0]
+    dt: 1.0
+    units: [m/s, m/s, m/s, gripper_command]
+    low: [-1, -1, -1, -1]
+    high: [1, 1, 1, 1]
+  benchmark: project_extension
+  dataset: vp2_robosuite_5k
+dataset:
+  environment: robosuite_push
+  format: robotics
+  source: https://huggingface.co/datasets/s-tian/VP2/resolve/74af2a77c196ae8fb11d7dad5422642b1bb88d2d/vp2_training_datasets/robosuite/5k_slice_rendered_256.hdf5
+  revision: 74af2a77c196ae8fb11d7dad5422642b1bb88d2d
+  sha256: 20c9e11db41ac141d3d8793f4309b34019b8c7d39fa608e771235238c2e4e9ea
+  checksum_authority: publisher Hugging Face LFS SHA256
+  collection_policy: original VP2 5k RGB release and unchanged train/valid masks; native evaluation uses a separate published goal-task release

@@ -84,6 +84,19 @@ def compose(name="experiment", overrides=()):
     cfg.protocol = catalog.protocol[protocol]
     special = cfg.protocol.pop("environment_overrides", {})
     cfg.protocol = OmegaConf.merge(cfg.protocol, special.get(environment, {}))
+    if cfg.environment.family == "robotics":
+        cfg.training_profile = "project"
+        cfg.dataset.regime = "whole_demo_holdout"
+        cfg.protocol.bound_candidates = True
+        if protocol == "dataset_goal":
+            cfg.protocol.name = "robotics_project"
+            cfg.protocol.goal_source = "episode_final"
+            robomimic = cfg.environment.kwargs.source_kind == "robomimic"
+            cfg.protocol.num_eval = 10 if robomimic else 5
+            cfg.protocol.budget = 400 if robomimic else 300
+            cfg.protocol.replan_steps = 5
+            for key, value in cfg.environment.get("evaluation", {}).items():
+                cfg.protocol[key] = value
     cfg.planner = catalog.planner[planner]
     if protocol == "lewm_paper" and environment != "pusht" and planner == "cem":
         cfg.planner.n_steps = 10
@@ -113,6 +126,18 @@ def training_config(experiment):
 
     manifest = read_manifest(experiment.dataset.manifest)
     environment = OmegaConf.to_container(experiment.environment, resolve=True)
+    if environment["family"] == "robotics":
+        from .robotics import validate_controller
+
+        origin = manifest.get("origin", {})
+        if origin.get("format") != "robotics" or origin.get("smoke_only"):
+            raise ValueError("Robotics training requires a full, provenance-checked whole-demo import")
+        if (environment["kwargs"]["source_kind"] == "libero"
+                and origin.get("temporal_alignment") != "post_step_rgb_shift_actions_and_resets_v2"):
+            raise ValueError("Reimport LIBERO with causal post-action RGB alignment; unshifted rows cannot train a world model")
+        validate_controller(origin["native_env_args"], environment)
+        if not experiment.dataset.validation_manifest or experiment.training_profile != "project":
+            raise ValueError("Robotics requires a project profile and a disjoint validation manifest")
     if (
         environment.get("observation_keys") == ["pixels"]
         and environment["family"] == "pointmaze"
@@ -225,11 +250,11 @@ def training_config(experiment):
             "D4RL training is image-only. ProprioLeWM remains a legacy checkpoint loader, not this benchmark."
         )
     dynamics_type = experiment.get("dynamics_type", "fourier")
-    if dynamics_type not in {"fourier", "linear", "bilinear"} or (
+    if dynamics_type not in {"fourier", "fourier_bilinear", "linear", "bilinear"} or (
         family != "fourier" and dynamics_type != "fourier"
     ):
         raise ValueError(
-            "dynamics_type=linear|bilinear is an ablation of model_family=fourier only"
+            "dynamics_type=linear|bilinear|fourier_bilinear requires model_family=fourier"
         )
     overrides = list(experiment.training_overrides)
     if family == "fourier":
@@ -285,11 +310,42 @@ def training_config(experiment):
         if profile == "project" and "trainer.max_epochs" not in explicit:
             cfg.trainer.max_epochs = policy["epochs"]
         observation_keys = environment.get("observation_keys")
+        robot_observations = experiment.get('observation_profile') == 'robot_front_wrist_proprio_v1'
+        robot_dino = experiment.get('observation_profile') in {'robot_front_proprio_dino_v1','vp2_front_pose_dino_v1'}
+        measured_dino = experiment.get('observation_profile') == 'measured_proprio_dino_v1'
+        if robot_dino:
+            if profile!='project' or environment['family']!='robotics' or family!='dinowm' or observation_keys!=['pixels','proprio']:
+                raise ValueError('Robot DINO proprio requires an explicitly labeled project RGB+robot-pose configuration')
+            cfg.wm.encoding={'action':10,'proprio':10}
+            cfg.observation_profile=experiment.observation_profile
+            if experiment.observation_profile=='vp2_front_pose_dino_v1' and environment['kwargs'].get('source_kind')!='vp2':
+                raise ValueError('VP2 measured pose profile requires its publisher environment')
+        if measured_dino:
+            if profile!='project' or family!='dinowm' or environment['name'] not in {'tworoom','scene'} or observation_keys!=['pixels','proprio']:
+                raise ValueError('Measured DINO observations require an explicit TwoRoom/Scene project recipe')
+            cfg.wm.encoding={'action':10,'proprio':10}
+            cfg.observation_profile='measured_proprio_dino_v1'
+            if environment['name']=='scene':
+                from .dino_observations import SCENE_FIELDS
+                if not set(SCENE_FIELDS)<=set(manifest['columns']):raise ValueError('Recorded robot pose missing')
+                cfg.observation_merges={'proprio':list(SCENE_FIELDS)}
+            elif 'proprio' not in manifest['columns']:raise ValueError('Recorded agent position missing')
+            keys=['pixels','action','proprio']
+        if robot_observations:
+            if (profile != 'project' or environment['family'] != 'robotics' or family not in {'lewm','fourier'}
+                    or observation_keys != ['pixels','wrist_pixels','proprio']
+                    or not {'wrist_pixels','proprio'} <= set(manifest['columns'])):
+                raise ValueError('Matched robot observations require explicit project Fourier/LeWM RGB+robot-pose data')
+            cfg.model._target_ = 'fourier.robot_observations.RobotLeWM' if family=='lewm' else 'fourier.robot_observations.RobotFourier'
+            cfg.model.proprio_dim = 9
+            cfg.model.vision_dim = 192
+            cfg.observation_profile = 'robot_front_wrist_proprio_v1'
+            keys = ['pixels','wrist_pixels','proprio','action']
         if observation_keys is not None:
             cfg.observation_keys = list(observation_keys)
-            if observation_keys != ["pixels"]:
+            if observation_keys != ["pixels"] and not robot_observations and not robot_dino and not measured_dino:
                 raise ValueError("This benchmark supports image-only model observations")
-            elif family == "dinowm":
+            elif family == "dinowm" and not robot_dino and not measured_dino:
                 for override in overrides:
                     key, _, value = override.lstrip("+").partition("=")
                     if key.startswith("wm.encoding.") and key != "wm.encoding.action":
@@ -303,7 +359,7 @@ def training_config(experiment):
                             "Image-only benchmarks cannot encode proprioception or state"
                         )
                 cfg.wm.encoding = {"action": cfg.wm.encoding.action}
-            else:
+            elif not robot_observations and not measured_dino:
                 keys = ["pixels", "action"]
         if paper:
             if any(
@@ -334,6 +390,10 @@ def training_config(experiment):
         cfg.checkpoint_dir = str(Path(experiment.machine.runs_root).expanduser().resolve())
         cfg.output_model_name = experiment.run_name
         cfg.resume_from = experiment.resume_from
+        if experiment.get("init_weights"):
+            if profile != "project" or family != "fourier":
+                raise ValueError("Weight initialization is a project structured-model ablation")
+            cfg.init_weights = str(Path(experiment.init_weights).expanduser().resolve())
         cfg.checkpoint_every_steps = 1000
         cfg.validation_dataset = None
         cfg.subdir = "."
@@ -347,6 +407,12 @@ def training_config(experiment):
                 raise ValueError("Invalid validation manifest")
             cfg.validation_dataset = val["path"]
             cfg.validation_identity = val["identity"]
+            if environment["family"] == "robotics":
+                a, b = manifest["origin"], val.get("origin", {})
+                if (b.get("format") != "robotics" or b.get("smoke_only")
+                        or a["sha256"] != b.get("sha256")
+                        or set(a["episode_ids"]) & set(b.get("episode_ids", []))):
+                    raise ValueError("Robotics train/validation must hold out whole episodes from the same source")
             if deformable:
                 require_paper_dataset(val, environment["name"])
                 a, b = manifest["origin"], val["origin"]
@@ -388,11 +454,14 @@ def training_config(experiment):
                 "num_steps": "${eval:'${wm.num_preds} + ${wm.history_size}'}",
                 "frameskip": experiment.dataset.frameskip,
                 "keys_to_load": keys,
-                "keys_to_cache": [k for k in keys if k != "pixels"],
+                "keys_to_cache": [k for k in keys if k not in {"pixels","wrist_pixels"}],
             }
             if force_maze and family == "fourier":
                 cfg.data.dataset.history_frames = cfg.wm.history_size
             cfg.action_spec = environment["action"] if family == "fourier" else None
+            if family == "fourier" and environment["family"] == "robotics":
+                from .robotics import structured_action_spec
+                cfg.action_spec = structured_action_spec(environment, manifest["origin"])
         # Training defaults remain those of the source model unless explicitly overridden.
     if paper:
         expected = {

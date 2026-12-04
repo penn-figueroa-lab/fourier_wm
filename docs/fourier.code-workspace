@@ -1,0 +1,42 @@
+{
+  "folders": [
+    {"name": "Public code", "path": "fourier_wm"},
+    {"name": "Private fleet control", "path": "fourier_wm_private/control"},
+    {"name": "Results", "path": "results"}
+  ],
+  "settings": {
+    "files.exclude": {
+      "**/__pycache__": true,
+      "**/.pytest_cache": true,
+      "**/.ruff_cache": true,
+      "**/*.egg-info": true
+    },
+    "search.exclude": {
+      "**/.venv/**": true,
+      "**/recovery/**": true,
+      "**/cache/**": true,
+      "**/incoming/**": true,
+      "**/runtime/**": true,
+      "**/*.h5": true,
+      "**/*.hdf5": true,
+      "**/*.pt": true,
+      "**/*.ckpt": true,
+      "**/*.tar.gz": true
+    },
+    "files.watcherExclude": {
+      "**/.venv/**": true,
+      "**/__pycache__/**": true,
+      "**/recovery/**": true,
+      "**/cache/**": true,
+      "**/incoming/**": true,
+      "**/runtime/**": true,
+      "**/*.h5": true,
+      "**/*.hdf5": true,
+      "**/*.pt": true,
+      "**/*.ckpt": true,
+      "**/*.tar.gz": true
+    },
+    "git.autoRepositoryDetection": "openEditors",
+    "git.repositoryScanMaxDepth": 1
+  }
+}

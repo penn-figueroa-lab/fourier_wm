@@ -1,124 +1,95 @@
-# Fourier World Model
+# Fourier World Models
 
-Fourier dynamics and MPC around an unchanged, pinned [Stable World Model](https://github.com/galilai-group/stable-worldmodel). LeWM and DINO-WM reuse upstream architectures and losses. Fourier replaces LeWM’s transformer and prediction head, removes action embedding and makes five primitive transitions between sparse observations.
+Learn visual world models, plan actions, and compare explicit latent dynamics with LeWM and DINO-WM. Project code wraps the pinned, unmodified Stable World Model checkout; its original models and objectives are credited in [UPSTREAM.json](UPSTREAM.json).
 
 ## Layout
 
-| Path | Contents |
+| Directory | Contents |
 |---|---|
-| `src/fourier/` | Dynamics, action conversion, training, planners and evaluation |
-| `src/fourier/configs/` | **The only config directory**: environment files, model/training adapters and shared benchmark profiles |
-| `scripts/` | Installation and a Two-Room checkpoint demo |
-| `stable-worldmodel/` | Unmodified upstream source; revision and license recorded in `UPSTREAM.json` |
+| `src/fourier/` | Models, command conversion, data readers, training and controllers |
+| `src/fourier/configs/` | Environment provenance, shared settings and upstream training adapters |
+| `tests/` | Portable numerical, data, configuration and recovery checks |
+| `scripts/` | Installation and runnable demos |
+| `docs/` | Dataset contracts, protocols and source compatibility |
+| `stable-worldmodel/` | Pinned upstream source; preserve its tree and license |
 
-Datasets, weights, results, cluster settings and validation tools stay outside this repository. Work on `main`; completed experiments retain their original immutable source snapshots for exact resume.
+This is the editable project. Keep datasets, generated campaigns, weights, reports, credentials and scheduler integration outside this repository. Existing experiments keep immutable source snapshots; moving this checkout does not change their source or checkpoint identity.
 
-## Install
+See [workspace ownership and migration](docs/WORKSPACE.md) and
+[contributing](docs/CONTRIBUTING.md) for the portable layout. The lightweight
+[artifact tools](src/fourier/workspace/ARTIFACTS.md) index results without changing
+their metrics and verify replicas before permitting cache eviction. They can run
+on a master without importing PyTorch or allocating a GPU.
 
-Install [uv](https://docs.astral.sh/uv/getting-started/installation/), then:
+## Install and test
 
 ```bash
 bash scripts/install.sh
 source .venv/bin/activate
 fourier-wm doctor
-export FOURIER_DATA=/absolute/path/to/datasets
+uv run --frozen --extra planning --extra test python -m pytest tests/test_campaign.py tests/test_robotics.py tests/test_numerics.py
+export FOURIER_DATA=/absolute/path/to/data
 export FOURIER_RUNS=/absolute/path/to/runs
 ```
 
-Python 3.11/CUDA 12.8 dependencies are locked. On clusters, install and compute in allocated jobs. Commands find packaged configs independently of the working directory. All model families use a reader that loads only required image frames while preserving dense actions and conversion proprioception.
+The locked environment uses Python3.11 and CUDA12.8. AMD deployments use a separately pinned ROCm environment while retaining the same project source. Substantial installation and GPU work on clusters belongs in allocations.
 
-## Download → train → evaluate
-
-For `tworoom`, `pusht`, `cube` or `pointmaze`:
+## Core environments
 
 ```bash
-TASK=tworoom
-MODEL=fourier  # Also lewm or dinowm
-RUN="${TASK}_${MODEL}_s42"
-fourier-wm prepare-data --environment "$TASK" --download --output "$FOURIER_DATA/$TASK"
-fourier-wm train --environment "$TASK" model_family="$MODEL" seed=42 \
-  run_name="$RUN" dataset.manifest="$FOURIER_DATA/$TASK/train.json"
-fourier-wm eval --environment "$TASK" seed=42 run_name="${RUN}_cem" \
-  checkpoint="$FOURIER_RUNS/$RUN/weights.pt" dataset.manifest="$FOURIER_DATA/$TASK/train.json"
+fourier-wm prepare-data --environment tworoom --download --output "$FOURIER_DATA/tworoom"
+fourier-wm train --environment tworoom --model fourier seed=42 run_name=tworoom_fourier_s42 \
+  dataset.manifest="$FOURIER_DATA/tworoom/train.json"
+fourier-wm eval --environment tworoom run_name=tworoom_fourier_s42_cem \
+  checkpoint="$FOURIER_RUNS/tworoom_fourier_s42/weights.pt" \
+  dataset.manifest="$FOURIER_DATA/tworoom/train.json"
 ```
 
-**PointMaze evaluates on `validation.json`.** Its official navigate release has 1,000 training and 100 validation episodes; preparation renders recorded states without stepping physics. Keep the original NPZs. `--resume-data` resumes an interrupted export; `--episodes 1` makes a smoke export that full training rejects.
+`--model` selects `lewm`, `dinowm`, `linear`, `bilinear`, `fourier`, or `fourier_bilinear`. DINO image-only and proprioceptive campaigns are generated as distinct configurations. Supported adapters also cover Push-T, Cube, Scene and selected manipulator releases; see [datasets](docs/datasets.md). Rope/Granular native-push import and dense primitive replay are also preserved; see [their distinct protocols and limitations](docs/deformable.md).
 
-Train seeds 42, 43 and 44 with separate run names. Evaluation uses seed 42 and the same saved `tasks.json` for all models/seeds: pass `tasks=/absolute/path/to/tasks.json`. Fourier linear/bilinear ablations add `dynamics_type=linear` or `bilinear`.
+## Square and Can campaigns
 
-Use `train ... --dry-run` to inspect the resolved recipe, `--export-config /path/experiment.yaml` to save it and `--train-option key=value` for explicit source overrides. Paper profiles reject incompatible changes; label alternative protocols as project benchmarks.
-
-Downloads resume partial transfers, verify pinned SHA-256 hashes and publish atomically. Progress JSONs record ETA. Existing unverified files are rejected. Existing author files can be imported with `prepare-data --source /data/file.h5 --archive /data/original.tar.zst --output /data/train.json --split train`; seeded custom collections use `--collect --source /data/train.h5 --output /data/train.json`.
-
-## Benchmarks and controls
-
-The priority is **SWM > LeWM > DINO-WM** for an exact published setup. Each [`env/`](src/fourier/configs/env) file records physics, action units, rendering and provenance; [`benchmarks.yaml`](src/fourier/configs/benchmarks.yaml) records shared training/evaluation profiles.
-
-| Environment | Protocol authority | Images: LeWM / Fourier | Native command → Fourier input |
-|---|---|---|---|
-| Push-T | SWM Table 1; expert release | 3 / 1 | Relative XY → pixel/s |
-| Cube | SWM Table 1; **LeWM-collected expert release**, not OGBench play | 3 / 1 | XYZ, yaw, gripper displacement → separate rates |
-| Two-Room | LeWM heuristic release | 1 / 1 | Relative XY ×5 per 0.1s → pixel/s |
-| OGBench PointMaze | Official navigate release; project comparison | 3 / 1 | Displacement ×0.2 per 0.1s → rate |
-| Scene | SWM visual release; project episode holdout | 3 / 1 | XYZ, yaw, gripper displacement → separate rates |
-| Rope / Granular dense | Matched primitive replay; project benchmark | 3 / 1 | Causal XYZ target displacement per 1/60s → rates |
-| Fetch / SimplePointMaze | Explicit seeded project collections | 3 / 1 | Native displacement → configured rates |
-
-Push-T/Cube paper CEM uses 50 tasks, goal offset 25, budget 50, horizon/replanning 25 and 300 candidates / 30 elites / 30 iterations. Two-Room uses 10 CEM iterations. These settings are not defaults for unrelated tasks. LeWM-authority and project training budgets are 10 epochs; DINO-WM retains its backbone, action encoder and source optimizer. Unresolved paper/source conflicts reject paper-labeled DINO-WM retraining.
-
-LeWM encodes history images separately. Fourier rate-input dynamics use the current image. Native force/torque inputs require causal adjacent image latents, not block-spaced history or conversion to velocity. The experimental DINO force-maze path (`scripts/install-legacy-maze.sh`) is separate from OGBench and outside the current campaign.
-
-**Existing weights:** Two-Room clips supervise one pair `E(o_t) → five Fourier transitions → E(o_(t+5))`, with MSE + 0.09 SIGReg. Gradients flow through the encoder and all five transitions. Push-T/Cube supervise three teacher-forced five-step pairs through observation 15; this is not one uninterrupted 15-step rollout. Preserve these distinctions when sharing results.
-
-## Scene, Rope and Granular
-
-Scene uses `prepare-data --environment scene --download --output "$FOURIER_DATA/scene"`; train with both `dataset.manifest=.../train.json` and `dataset.validation_manifest=.../validation.json`. Its episode split is 90/5/5%; evaluate on `test.json`.
-
-The native Rope/Granular release contains **whole pushes**, not primitive velocity commands. Keep it as replay input; do not train Fourier on endpoint differences. For the matched project benchmark, install the pinned PyFlex runtime separately and set `FOURIER_PYFLEX_RUNTIME` to its directory (verified `runtime.json`, native libraries and isolated `.venv`). Then:
+Use verified prepared releases containing front RGB, wrist RGB, measured robot pose and the original primitive commands. The campaign generator checks whole-episode splits, freezes shared held-out windows, and writes separate training/evaluation configs for every model and seed:
 
 ```bash
-TASK=rope  # Or granular
-fourier-wm prepare-data --environment "$TASK" --download --output "$FOURIER_DATA/deformable"
-fourier-wm prepare-data --environment "${TASK}_dense" --collect \
-  --source "$FOURIER_DATA/deformable" --output "$FOURIER_DATA/dense"
-fourier-wm train --environment "${TASK}_dense" model_family=fourier seed=42 \
-  run_name="${TASK}_dense_fourier_s42" \
-  dataset.manifest="$FOURIER_DATA/dense/${TASK}_dense/train.json" \
-  dataset.validation_manifest="$FOURIER_DATA/dense/${TASK}_dense/validation.json"
+fourier-wm campaign --square-data "$FOURIER_DATA/square" --can-data "$FOURIER_DATA/can" \
+  --runs-root "$FOURIER_RUNS" --output /absolute/path/to/campaign
+fourier-wm train --config /absolute/path/to/campaign/configs/square_ogb224_continuous_fourier_s42.yaml
+fourier-wm eval --config /absolute/path/to/campaign/configs/square_ogb224_continuous_fourier_s42_eval.yaml
 ```
 
-Repeat with `model_family=lewm|dinowm` and seeds 42–44. All three models use the same RGB frames and 900/100 disjoint source-parent split. Each source push contributes one seeded 101-frame window where commands satisfy the declared bounds. Baselines encode native commanded displacements; Fourier converts them to rates **before** normalization/blocking and supervises three teacher-forced five-step endpoints with MSE + 0.09 SIGReg. Dense files omit full particle/robot states. Small tool-pose/target columns remain for command audits and are excluded from model inputs. Preserve the original native source for replay; arbitrary simulator resets need a separately validated replay or task-state cache.
+Defaults are seven variants × three seeds × two datasets. Use `--models`, `--seeds`, or `--tasks` to prepare a smaller comparison. Generation creates no training process and never submits jobs. Site adapters own resource limits, exclusive run ownership, GPU acceptance, scheduling and result collection.
 
-`--resume-data` preserves committed source parents; `--parent-budget 100` completes a bounded preparation job without publishing partial data as ready. `--episodes 1` makes a limited local check, rejected by full training. Replay records source/runtime checksums, causal target commands, rejected windows and physical timing; it never estimates commands from future observed motion.
+The new recipe uses 224-pixel model preprocessing, ten epochs, five-command blocks and the original per-family optimizer/loss/batch size. Native rendering resolution and control intervals remain those of each release. Structured models use continuous commanded arm and gripper-target rates. LeWM/DINO retain native command encoding. See [evaluation](docs/evaluation.md) for observation differences, goal success and benchmark limits.
 
-These are new primitive-step benchmarks, **not published DINO-WM success rates**. Native CPU import, GPU physics/rendering, complete exports and bounded learning/recovery must pass before full training. Primitive closed-loop PyFlex execution is not validated yet: evaluation fails explicitly until its simulator bridge and task metrics are implemented. Native endpoint baselines/evaluation remain available separately as `rope` and `granular`; their variable-duration pushes and thresholds do not transfer to the dense benchmark.
+## VP2 RoboSuite control
 
-## Share weights and run MPC
+RoboSuite here means **VP2 PushCenterMulti** (Panda, two cubes, cylinder and
+ball). It uses the pinned publisher simulator/IGibson forks. Training uses the
+original 5,000-video RGB release; evaluation uses its separate published goal-task
+release and four-input 1 Hz evaluation metadata. Seven-input goal-collection
+actions are a different interface.
 
-Keep `weights.pt`, `config.json` and `training_metadata.json` together:
+`fourier.vp2_evaluation` implements the separately labeled
+`vp2_published_goals_project25_v1` protocol. Use a frozen config with a50-task
+published start/goal list, `budget=25`, `horizon_steps=25`, `replan_steps=5`,
+`horizon_schedule=deadline` and `planner.name=cem`. The config also supplies
+`protocol.metadata_file`, `protocol.calibration_receipt` and
+`protocol.calibration_tasks`. All 50 published start/goal RGB checks must pass
+before learned policy evaluation. Set `FOURIER_VP2_PYTHON`,
+`FOURIER_VP2_ROBOSUITE_ROOT` and `FOURIER_VP2_IGIBSON_ROOT` to the isolated
+publisher runtime, then run `fourier-wm eval --config /path/to/frozen-vp2.yaml`.
 
-```bash
-fourier-wm doctor --environment tworoom checkpoint=/shared/tworoom_fourier_s42/weights.pt
-python scripts/demo_tworoom.py --checkpoint /shared/tworoom_fourier_s42/weights.pt \
-  --output "$FOURIER_RUNS/tworoom_demo"
-```
+The model sees RGB and actual past commands. Source simulator states are used
+only for exact resets and scoring. Keep finite falls and contact divergence in
+the results. Report maximum corresponding-object endpoint error; a secondary
+4 cm goal threshold is a project criterion, not published VP2 task success.
+This 25-command adaptation does not claim to reproduce the published VP2 budget.
 
-The dataset-free demo saves a current-observation/goal GIF. Add `--planner sqp --feedback` for eight-start Gauss–Newton with TV-LQR; one demo is not a paper evaluation. For exact replay, copy the original manifest, change only its `path`, and reuse the original task list. Fourier loads saved training normalization and never refits it on evaluation data.
+## Recovery and reproducibility
 
-```bash
-fourier-wm eval --environment tworoom protocol=closed_loop planner=sqp \
-  seed=42 run_name=tworoom_gn_tvlqr checkpoint=/shared/tworoom_fourier_s42/weights.pt \
-  dataset.manifest=/data/tworoom/train.json tasks=/shared/evaluation/tasks.json \
-  protocol.num_eval=50 planner.starts=8 protocol.replan_steps=5 protocol.feedback=true \
-  protocol.horizon_schedule=deadline
-```
+Each run records its source, resolved config, data identity, training-only normalization, final weights and exact-resume state. Send `SIGUSR1` for a cooperative checkpoint and exit. Resume the same source/config with `resume_from=/runs/name/resume/last.ckpt`; never substitute a newer checkout into an active experiment.
 
-`sqp` names projected Gauss–Newton for compatibility. TV-LQR corrects each observation separately. `deadline` shrinks horizons 25,20,15,10,5 between deadlines. Project CEM uses `planner=cem`, no `planner.starts` and feedback disabled. Project execution clips actions; Gauss–Newton also projects its search. Paper CEM preserves upstream behavior.
+Share `weights.pt`, `config.json`, and `training_metadata.json` together. Backups and remote monitoring must not gate training. Full native task success, project goal-reaching success, prediction error and smoke checks are different evidence; label them explicitly.
 
-Long PointMaze tasks use `protocol=closed_loop protocol.goal_offset=50 protocol.horizon_steps=50 protocol.budget=100` with shared validation tasks. Use 75/75/150 for longer goals. History-state Fourier checkpoints support CEM only; single-state SQP/TV-LQR cannot substitute.
-
-## Outputs and recovery
-
-Runs save immutable config/provenance, data/normalization identities, metrics, weights, recovery checkpoints and evaluation records. Names cannot collide. `SIGUSR1` saves and exits; resume with `resume_from=/runs/name/resume/last.ckpt` under the original source/config. Incompatible resumes are rejected.
-
-`fourier-wm summarize` reads saved results. Videos are optional (`output.save_video=true`); `submit` uses an external site adapter. [VALIDATION.json](VALIDATION.json) records the separately versioned checks and remaining limits. Passing pipeline checks does not establish benchmark success.
+For implementation entry points and compatibility rules, see [architecture](docs/architecture.md).

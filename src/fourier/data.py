@@ -59,6 +59,8 @@ def environment_identity(environment):
     identity = {k: environment[k] for k in ("id", "family", "kwargs", "image_size", "action")}
     if "rendering" in environment:
         identity["rendering"] = environment["rendering"]
+    if environment.get("gripper_interface") is not None:
+        identity["gripper_interface"] = environment["gripper_interface"]
     return identity
 
 
@@ -242,6 +244,8 @@ def read_manifest(path, *, verify=True):
     if fingerprint(identity_fields) != identity:
         raise ValueError("Dataset manifest was modified")
     value["identity"] = identity
+    if not Path(value["path"]).is_absolute():
+        value["path"] = str((Path(path).resolve().parent / value["path"]).resolve())
     if verify and tree_hash(value["path"]) != value["sha256"]:
         raise ValueError("Dataset content differs from the verified manifest")
     if verify and value.get("origin"):
@@ -259,8 +263,18 @@ def read_manifest(path, *, verify=True):
         elif origin.get("format") == "deformable_dense":
             if file_hash(Path(value["path"]).parent / origin["path"]) != origin["sha256"]:
                 raise ValueError("Dense replay receipt differs from its manifest")
-        elif tree_hash(origin["path"]) != origin["sha256"]:
-            raise ValueError("Lance view source content differs from its pinned release")
+        else:
+            source = Path(origin["path"])
+            if not source.is_absolute():
+                source = Path(path).resolve().parent / source
+            if tree_hash(source) != origin["sha256"]:
+                raise ValueError("Dataset source content differs from its pinned release")
+    if verify:
+        for dependency in value.get('origin',{}).get('dependencies',[]):
+            target=Path(dependency['path'])
+            if not target.is_absolute():target=Path(path).resolve().parent/target
+            if tree_hash(target)!=dependency['sha256']:
+                raise ValueError('Composite dataset dependency differs from its pinned content: '+str(target))
     return value
 
 
@@ -302,45 +316,57 @@ class DenseCommandDataset:
         return len(self.clip_indices)
 
     def __getitem__(self, idx):
-        import torch
-        from .loading import SelectedFrameDataset
+        return self.__getitems__([idx])[0]
 
-        ep, start = self.clip_indices[idx]
-        begin = max(0, start - self.history_frames + 1)
+    def __getitems__(self, indices):
+        import torch
+        from .loading import SelectedFrameDataset, SelectedLanceDataset
+
+        requests, metadata = [], []
         endpoints = torch.arange(self.num_steps) * self.frameskip
         offsets = endpoints
+        history_indices = endpoint_indices = None
         if self.history_frames > 1:
-            # Encode only frames needed by teacher-forced source histories and
-            # sparse targets. Clip indexing and endpoint offsets stay upstream's.
             sources = endpoints[:-1, None] - torch.arange(self.history_frames)
             offsets = torch.unique(torch.cat((sources.flatten(), endpoints)), sorted=True)
             history_indices = torch.searchsorted(offsets, sources)
             endpoint_indices = torch.searchsorted(offsets, endpoints)
-        pixel_indices = (start + offsets).clamp_min(0)
-        if isinstance(self.raw, SelectedFrameDataset):
-            values = self.raw._load_slice(
-                ep, begin, start + self.span, pixel_indices=pixel_indices.tolist()
-            )
-            pixels = values.pop("pixels")
-        else:
-            values = self.raw._load_slice(ep, begin, start + self.span)
-            pixels = values.pop("pixels")[pixel_indices - begin]
-        q = values.get(self.adapter.spec.position_key)
-        values["action"] = self.adapter.to_model(values["action"], q)
-        values = {k: v if isinstance(v, str) else v[start - begin :] for k, v in values.items()}
-        if not torch.isfinite(values["action"][: self.span - self.frameskip]).all():
-            raise ValueError("Nonfinite supervised primitive commands")
-        values = {
-            k: v if k == "action" or isinstance(v, str) else v[:: self.frameskip]
-            for k, v in values.items()
-        }
-        values["pixels"] = pixels
-        if self.history_frames > 1:
-            values.update(history_indices=history_indices, endpoint_indices=endpoint_indices)
-        if self.transform:
-            values = self.transform(values)
-        values["action"] = values["action"].reshape(self.num_steps, -1)
-        return values
+        for idx in indices:
+            ep, start = self.clip_indices[idx]
+            begin = max(0, start - self.history_frames + 1)
+            pixels = (start + offsets).clamp_min(0)
+            requests.append((ep, begin, start + self.span, pixels.tolist()))
+            metadata.append((start, begin, pixels))
+        batches = (self.raw._load_slices(requests) if isinstance(self.raw, SelectedLanceDataset)
+                   else [None] * len(requests))
+        results = []
+        for request, (start, begin, pixel_indices), values in zip(requests, metadata, batches):
+            ep, _, end, _ = request
+            if values is not None:
+                pixels = values.pop("pixels")
+            elif isinstance(self.raw, SelectedFrameDataset):
+                values = self.raw._load_slice(ep, begin, end, pixel_indices=pixel_indices.tolist())
+                pixels = values.pop("pixels")
+            else:
+                values = self.raw._load_slice(ep, begin, end)
+                pixels = values.pop("pixels")[pixel_indices - begin]
+            q = values.get(self.adapter.spec.position_key)
+            values["action"] = self.adapter.to_model(values["action"], q)
+            values = {k: v if isinstance(v, str) else v[start - begin :] for k, v in values.items()}
+            if not torch.isfinite(values["action"][: self.span - self.frameskip]).all():
+                raise ValueError("Nonfinite supervised primitive commands")
+            values = {
+                k: v if k == "action" or isinstance(v, str) else v[:: self.frameskip]
+                for k, v in values.items()
+            }
+            values["pixels"] = pixels
+            if history_indices is not None:
+                values.update(history_indices=history_indices, endpoint_indices=endpoint_indices)
+            if self.transform:
+                values = self.transform(values)
+            values["action"] = values["action"].reshape(self.num_steps, -1)
+            results.append(values)
+        return results
 
     def get_col_data(self, col):
         values = self.raw.get_col_data(col)

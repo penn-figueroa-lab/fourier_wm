@@ -1,0 +1,26 @@
+# First one-seed pilot uses D0 only; D1/D2 are separate distributions.
+environment:
+  name: mimicgen_square
+  id: MimicGen/Square_D0
+  family: robotics
+  kwargs: {source_kind: mimicgen, task: Square_D0}
+  image_size: 84
+  observation_keys: [pixels]
+  rendering: {camera: agentview, convention: released_source_bytes, simulator: robosuite1.4.1-mujoco2.3.2}
+  action:
+    kinds: [delta, delta, delta, delta, delta, delta, command]
+    scale: [0.05, 0.05, 0.05, 0.5, 0.5, 0.5, 1.0]
+    dt: 0.05
+    units: [m/s, m/s, m/s, rad/s, rad/s, rad/s, gripper_command]
+    low: [-1, -1, -1, -1, -1, -1, -1]
+    high: [1, 1, 1, 1, 1, 1, 1]
+  benchmark: project_extension
+  dataset: mimicgen_square_d0
+dataset:
+  environment: mimicgen_square
+  format: robotics
+  source: https://huggingface.co/datasets/amandlek/mimicgen_datasets/resolve/33016f8a62c02334f929f2913af8fdd2a8a129e1/core/square_d0.hdf5
+  revision: 33016f8a62c02334f929f2913af8fdd2a8a129e1
+  sha256: 41fc24bce0f88343099c0b1b5bf6eee08cbc35851e71276d4509a01c9b75481c
+  checksum_authority: Hugging Face published LFS SHA256
+  collection_policy: 1000 D0 demos; whole-demo900/50/50 project holdout, seed42

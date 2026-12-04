@@ -67,6 +67,9 @@ def checkpoint_metadata(model, checkpoint, environment):
 
 def task_list(dataset, identity, protocol, seed, path=None):
     expected = {"dataset_identity": identity, "goal_offset": protocol["goal_offset"], "seed": seed}
+    final_goal = protocol.get("goal_source") == "episode_final"
+    if final_goal:
+        expected["goal_source"] = "episode_final"
     if path:
         record = json.loads(Path(path).read_text())
         if any(record.get(k) != v for k, v in expected.items()):
@@ -78,19 +81,27 @@ def task_list(dataset, identity, protocol, seed, path=None):
             ep, step = task["episode"], task["start"]
             if not (
                 0 <= ep < len(dataset.lengths)
-                and 0 <= step < dataset.lengths[ep] - protocol["goal_offset"]
+                and 0 <= step < dataset.lengths[ep] - (1 if final_goal else protocol["goal_offset"])
             ):
                 raise ValueError("Task list contains an invalid episode/start")
+            if final_goal and (step != 0 or task.get("goal_index") != int(dataset.lengths[ep]) - 1):
+                raise ValueError(
+                    "Whole-demo tasks must start at frame zero and use the final observed goal"
+                )
             if (ep, step) in pairs:
                 raise ValueError("Task list contains duplicate start/goal pairs")
             pairs.add((ep, step))
         return record
     # Match upstream: sample uniformly from valid start rows without replacement.
-    rows = [
-        (ep, step)
-        for ep, n in enumerate(dataset.lengths)
-        for step in range(max(0, int(n) - protocol["goal_offset"]))
-    ]
+    rows = (
+        [(ep, 0) for ep, n in enumerate(dataset.lengths) if n > 1]
+        if final_goal
+        else [
+            (ep, step)
+            for ep, n in enumerate(dataset.lengths)
+            for step in range(max(0, int(n) - protocol["goal_offset"]))
+        ]
+    )
     if len(rows) < protocol["num_eval"]:
         raise ValueError("Dataset contains fewer valid start/goal pairs than requested")
     selected = np.sort(
@@ -99,7 +110,12 @@ def task_list(dataset, identity, protocol, seed, path=None):
     return {
         **expected,
         "tasks": [
-            {"episode": rows[i][0], "start": rows[i][1], "reset_seed": seed + j}
+            {
+                "episode": rows[i][0],
+                "start": rows[i][1],
+                "reset_seed": seed + j,
+                **({"goal_index": int(dataset.lengths[rows[i][0]]) - 1} if final_goal else {}),
+            }
             for j, i in enumerate(selected)
         ],
     }
@@ -146,10 +162,16 @@ def endpoint_row(dataset, episode, step):
             value = value.cpu().numpy()
         if isinstance(value, np.ndarray):
             value = value[0]
-            if key.startswith("pixels") and value.ndim == 3 and value.shape[0] in (1, 3):
+            if (key.startswith("pixels") or key=='wrist_pixels') and value.ndim == 3 and value.shape[0] in (1, 3):
                 value = value.transpose(1, 2, 0)
         row[key] = value
     return row
+
+
+def episode_finished(solved, terminated, truncated):
+    return bool(truncated or solved or terminated)
+
+
 
 
 def make_policy(model, metadata, dataset, cfg):
@@ -159,6 +181,11 @@ def make_policy(model, metadata, dataset, cfg):
     from .control import PrimitiveMPCPolicy
     from omegaconf import OmegaConf
 
+    robotics = cfg.environment.family == "robotics"
+    if robotics and (cfg.planner.name != "cem" or cfg.protocol.feedback):
+        from .gripper_control import require_differentiable_gripper
+        require_differentiable_gripper(cfg.environment)
+
     block = int(metadata.get("action_block", 5))
     horizon = cfg.protocol.horizon_steps
     if horizon % block:
@@ -166,20 +193,25 @@ def make_policy(model, metadata, dataset, cfg):
     is_fourier = hasattr(model.predictor, "dynamics") or hasattr(
         model.predictor, "numpy_parameters"
     )
-    if cfg.protocol.feedback and not is_fourier:
-        raise ValueError("TV-LQR feedback is implemented only for Fourier checkpoints")
+    if cfg.protocol.feedback and not is_fourier and (
+        getattr(model,'extra_encoders',None) or cfg.protocol.get('feedback_cadence_commands')!=block
+    ):
+        raise ValueError('LeWM feedback requires its explicit trained block cadence; DINO feedback is unsupported')
     paper = cfg.protocol.name in {"swm_table1", "swm_paper", "lewm_paper"}
     image_only = cfg.environment.get("observation_keys") == ["pixels"]
     if image_only and (
         any(k != "action" for k in getattr(model, "extra_encoders", {}))
-        or any(k != "pixels" for k in getattr(model, "observation_keys", ("pixels",)))
+        or any(
+            k not in {"pixels"}
+            for k in getattr(model, "observation_keys", ("pixels",))
+        )
     ):
         raise ValueError(
             "Image-only benchmark cannot evaluate a checkpoint that consumes proprioception/state"
         )
     if hasattr(model.predictor, "context_state") and (
         cfg.planner.name != "cem" or cfg.protocol.feedback
-    ):
+    ) and not (cfg.planner.name in {'gauss_newton','ilqr'} and getattr(model.predictor,'history_stride_physical_steps',None)==1):
         raise ValueError(
             "Image-history dynamics currently require CEM with feedback disabled; single-state SQP/TV-LQR cannot substitute for history-state rollouts"
         )
@@ -202,14 +234,22 @@ def make_policy(model, metadata, dataset, cfg):
         history_len=history,
         warm_start=True,
     )
+    if cfg.protocol.get("plan_once", False) and cfg.protocol.budget > horizon:
+        raise ValueError("Single-plan evaluation needs horizon_steps >= budget")
     process = {}
     adapter = None
     if is_fourier:
-        process["action"] = ActionNormalizer(metadata["action_mean"], metadata["action_scale"])
-        adapter = ActionAdapter(metadata["action_spec"]) if metadata.get("action_spec") else None
+        process["action"] = ActionNormalizer(
+            metadata["action_mean"], metadata["action_scale"]
+        )
+        adapter = (
+            ActionAdapter(metadata["action_spec"])
+            if metadata.get("action_spec")
+            else None
+        )
     else:
         # Preserve the pinned upstream evaluator's evaluation-dataset statistics.
-        if (image_only and not paper) or getattr(model, "observation_keys", ()) == (
+        if (image_only and not paper) or metadata.get('observation_profile')=='robot_front_wrist_proprio_v1' or getattr(model, "observation_keys", ()) == (
             "pixels",
             "proprio",
         ):
@@ -234,6 +274,11 @@ def make_policy(model, metadata, dataset, cfg):
         )
     )
     transforms = {"pixels": transform, "goal": transform}
+    if getattr(model,'observation_keys',())==('pixels','wrist_pixels','proprio'):
+        if metadata.get('observation_profile')!='robot_front_wrist_proprio_v1':
+            raise ValueError('Robot observations require a checkpoint with matched training normalization')
+        from .robot_observations import WristImageTransform
+        transforms.update(wrist_pixels=WristImageTransform(transform),goal_wrist_pixels=transform)
     if getattr(model, "extra_encoders", None):
         objective = swm.planning.WeightedSum(
             [
@@ -249,20 +294,94 @@ def make_policy(model, metadata, dataset, cfg):
     else:
         objective = swm.planning.GoalMSE()
     cost = swm.planning.ShootingCostEvaluator(model, objective)
+    low = high = None
+    if cfg.protocol.get("bound_candidates", False) or cfg.planner.name in {"gradient", "gauss_newton", "ilqr"}:
+        spec = (
+            adapter
+            if is_fourier and adapter
+            else ActionAdapter(OmegaConf.to_container(cfg.environment.action, resolve=True))
+        )
+        if spec.state_dependent:
+            raise ValueError(
+                "Bounded comparison requires state-independent primitive native inputs"
+            )
+        low, high = (
+            spec.command_bounds()
+            if is_fourier
+            else (np.asarray(spec.spec.low), np.asarray(spec.spec.high))
+        )
+        if robotics and not is_fourier:
+            from .robotics import fixed_native_channels
+
+            for index, value in fixed_native_channels(
+                OmegaConf.to_container(cfg.environment, resolve=True)
+            ):
+                low[index] = high[index] = value
+        scaler = process["action"]
+        low = scaler.transform(np.asarray(low)[None])[0]
+        high = scaler.transform(np.asarray(high)[None])[0]
+    if cfg.protocol.get("bound_candidates", False):
+        from .gradient import BoundedCost
+
+        options = {}
+        if robotics:
+            options = dict(mean=metadata['action_mean'], scale=metadata['action_scale'])
+            if is_fourier:
+                options['adapter'] = adapter
+            else:
+                from .gripper_control import baseline_signed_channels
+
+                options['signed_channels'] = baseline_signed_channels(cfg.environment)
+        cost = BoundedCost(cost, low, high, block, **options).to(cfg.machine.device)
     options = OmegaConf.to_container(cfg.planner, resolve=True)
     name = options.pop("name")
     if name == "cem":
-        solver = swm.planning.CEMSolver(
-            cost=cost, device=cfg.machine.device, seed=cfg.seed, **options
+        solver_cls = swm.planning.CEMSolver
+        if cfg.protocol.get("bound_candidates", False):
+            from .gradient import BoundedCEMSolver
+
+            solver_cls = BoundedCEMSolver
+        solver = solver_cls(cost=cost, device=cfg.machine.device, seed=cfg.seed, **options)
+    elif name == "gradient":
+        from .gradient import BoundedGradientSolver
+
+        solver = BoundedGradientSolver(
+            cost=cost, lower=low, upper=high, device=cfg.machine.device, seed=cfg.seed, **options
         )
-    else:
+    elif name == "gauss_newton":
+        from .gauss_newton import TorchGaussNewtonSolver
+        backend=options.pop('backend','torch')
+        if backend not in {'torch','jax'}:raise ValueError('Unknown GN backend')
+        solver_cls=TorchGaussNewtonSolver
+        if backend=='jax':
+            from .jax_control import JaxGaussNewtonSolver
+            solver_cls=JaxGaussNewtonSolver
+        solver = solver_cls(
+            cost=cost, lower=low, upper=high, device=cfg.machine.device, seed=cfg.seed, **options
+        )
+    elif name == "ilqr":
+        from .ilqr import TorchILQRSolver
+        backend=options.pop('backend','torch')
+        if backend not in {'torch','jax'}:raise ValueError('Unknown iLQR backend')
+        if not is_fourier and (not options.get('allow_autodiff',False) or backend!='torch'):
+            raise ValueError('LeWM iLQR requires opt-in Torch autodiff acceptance')
+        solver_cls=TorchILQRSolver
+        if backend=='jax':
+            from .jax_control import JaxILQRSolver
+            solver_cls=JaxILQRSolver
+        solver = solver_cls(
+            cost=cost, lower=low, upper=high, device=cfg.machine.device, seed=cfg.seed, **options
+        )
+    elif name == 'legacy_projected_gn':
         if not is_fourier:
             raise ValueError("The analytic Fourier planner cannot optimize a transformer baseline")
-        from .sqp import SWMSQPSolver
+        from .legacy_projected_gn import LegacyProjectedGNSolver
 
-        solver = SWMSQPSolver(
+        solver = LegacyProjectedGNSolver(
             cost=cost, metadata=metadata, device=cfg.machine.device, seed=cfg.seed, **options
         )
+    else:
+        raise ValueError(f'Unknown planner {name!r}')
     if paper and not is_fourier:
         return WorldModelPolicy(
             solver,
@@ -274,7 +393,15 @@ def make_policy(model, metadata, dataset, cfg):
                 *[k for k in getattr(model, "extra_encoders", {}) if k != "action"],
             ),
         )
-    return PrimitiveMPCPolicy(
+    policy_class=PrimitiveMPCPolicy
+    if cfg.protocol.feedback and not is_fourier:
+        if getattr(model,'extra_encoders',None):
+            raise ValueError('DINO feedback needs its own validated state realization')
+        if cfg.protocol.get('feedback_cadence_commands')!=block:
+            raise ValueError('LeWM feedback must explicitly declare its trained block cadence')
+        from .lewm_feedback import LeWMBlockFeedbackPolicy
+        policy_class=LeWMBlockFeedbackPolicy
+    return policy_class(
         solver,
         config,
         replan_steps=cfg.protocol.replan_steps,
@@ -285,6 +412,7 @@ def make_policy(model, metadata, dataset, cfg):
         feedback_q=cfg.protocol.get("feedback_q", 1.0),
         feedback_r=cfg.protocol.get("feedback_r", 1.0),
         horizon_schedule=cfg.protocol.get("horizon_schedule", "fixed"),
+        plan_once=cfg.protocol.get("plan_once", False),
         clip_actions=not paper,
     )
 
@@ -424,6 +552,14 @@ def evaluate_paper(dataset, tasks, policy, cfg, directory):
 
 
 def evaluate(cfg):
+    if cfg.protocol.name=="vp2_published_goals_project25_v1":
+        from .vp2_evaluation import evaluate as evaluate_vp2
+        return evaluate_vp2(cfg)
+    if cfg.protocol.name in {'robotics_goal25','robotics_goal25_settled_v1','robotics_controller25','native_reference_goal25_diagnostic_v1'}:
+        raise ValueError('Retired robotics protocol; use robotics_object_motion_goal25_v1 with its verified task list')
+    if cfg.protocol.name in {'robotics_object_motion_goal25_v1', 'robotics_dataset_goal25_v1'}:
+        from .robotics_evaluation import evaluate as robotics_goal25
+        return robotics_goal25(cfg)
     import gymnasium as gym
     import stable_worldmodel as swm
     from omegaconf import OmegaConf
@@ -434,6 +570,10 @@ def evaluate(cfg):
         if not isinstance(cfg.protocol[key], int) or cfg.protocol[key] < 1:
             raise ValueError(f"Set a positive integer protocol.{key} for this benchmark")
     envspec = OmegaConf.to_container(cfg.environment, resolve=True)
+    if envspec["family"] == "robotics":
+        from .robotics import validate_evaluation_split
+
+        validate_evaluation_split(manifest, cfg.protocol)
     if envspec["family"] == "deformable":
         if cfg.planner.name != "cem" or cfg.protocol.feedback:
             raise ValueError(
@@ -523,11 +663,19 @@ def evaluate(cfg):
         )
     if paper and metadata["action_block"] != 5:
         raise ValueError("Paper evaluation requires a five-primitive-step action block")
+    expected_action = envspec["action"]
+    if envspec["family"] == "robotics" and metadata["model_family"] == "fourier":
+        from .robotics import structured_action_spec
+
+        expected_action = structured_action_spec(envspec, manifest["origin"])
     if metadata.get("action_spec") and fingerprint(metadata["action_spec"]) != fingerprint(
-        envspec["action"]
+        expected_action
     ):
         raise ValueError("Checkpoint command semantics differ from evaluation environment")
     dataset = swm.data.load_dataset(manifest["path"], num_steps=1, frameskip=1)
+    if metadata.get('observation_merges'):
+        from .dino_observations import merge_measured_columns
+        merge_measured_columns(dataset,metadata['observation_merges'])
     if envspec["family"] == "d4rl_maze":
         tasks = force_maze_tasks(
             manifest["identity"], OmegaConf.to_container(cfg.protocol), cfg.tasks
@@ -550,6 +698,7 @@ def evaluate(cfg):
                 clipped_actions=getattr(policy, "clipped_actions", None),
                 execution_clipping=getattr(policy, "clip_actions", False),
                 timing=getattr(policy, "timings", {}),
+                timing_schema=getattr(policy, "timing_schema", "upstream"),
                 history_len=policy.cfg.history_len,
                 action_coordinates=action_coordinates(metadata),
                 normalization="training_checkpoint"
@@ -582,7 +731,9 @@ def evaluate(cfg):
                 else:
                     start = endpoint_row(dataset, task["episode"], task["start"])
                     goal = endpoint_row(
-                        dataset, task["episode"], task["start"] + cfg.protocol.goal_offset
+                        dataset,
+                        task["episode"],
+                        task.get("goal_index", task["start"] + cfg.protocol.goal_offset),
                     )
                 seed = int(np.asarray(start.get("seed", task["reset_seed"])).reshape(-1)[0])
                 restore(env, envspec, start, goal, seed)
@@ -590,7 +741,10 @@ def evaluate(cfg):
                     policy.reset()
                 else:
                     policy.set_env(facade)
+                if cfg.protocol.get("seed_by_task", False):
+                    policy.seed_episode(cfg.seed + task_index)
                 initially = success(env, envspec["family"])
+                cd_path = ([])
                 previous = np.zeros(env.action_space.shape, dtype=np.float32)
                 frames, latencies = [], []
                 solved, steps = initially, 0
@@ -611,9 +765,8 @@ def evaluate(cfg):
                         "step_idx": np.array([[step]]),
                     }
                     # Explicit allowlist: reset-only state cannot leak into MPC.
-                    for key in (
-                        () if envspec.get("observation_keys") == ["pixels"] else ("proprio",)
-                    ):
+                    for key in (() if envspec.get("observation_keys") == ["pixels"] else
+                                tuple(k for k in envspec.get('observation_keys',('proprio',)) if k!='pixels')):
                         if key in physical:
                             info[key] = np.asarray(physical[key])[None, None]
                         if key in goal:
@@ -631,7 +784,7 @@ def evaluate(cfg):
                         and (step + 1) % cfg.protocol.replan_steps
                     ):
                         solved = False
-                    if solved or terminated or truncated:
+                    if episode_finished(solved, terminated, truncated):
                         break
                 record = {
                     **task,
@@ -640,6 +793,7 @@ def evaluate(cfg):
                     "initially_solved": bool(initially),
                     "steps": steps,
                     "observation_to_action_seconds": latencies,
+                    "initial_plan_sha256": getattr(policy, "initial_plan_hashes", [None])[-1],
                 }
                 if envspec["family"] == "deformable":
                     record["chamfer_distance"] = env.unwrapped.chamfer()
@@ -681,6 +835,7 @@ def evaluate(cfg):
             "protocol": cfg.protocol.name,
             "clipped_actions": getattr(policy, "clipped_actions", None),
             "evaluation_batch_size": 1,
+            "dataset_identity": manifest["identity"],
             "history_len": policy.cfg.history_len,
             "normalization_identity": metadata.get("normalization_identity"),
             "checkpoint_metadata_source": metadata.get(
@@ -690,9 +845,18 @@ def evaluate(cfg):
             "success_check": cfg.protocol.get("success_check", "primitive_step"),
             "budget_status": cfg.protocol.get("budget_status", "declared benchmark budget"),
             "horizon_schedule": getattr(policy, "horizon_schedule", "fixed"),
+            "plan_once": getattr(policy, "plan_once", False),
+            "plan_calls": getattr(policy, "plan_calls", None),
+            "seed_by_task": cfg.protocol.get("seed_by_task", False),
+            "bound_candidates": cfg.protocol.get("bound_candidates", False),
             "replan_horizons": getattr(policy, "replan_horizons", []),
             "action_coordinates": action_coordinates(metadata),
             "timing": getattr(policy, "timings", {}),
+            "timing_schema": getattr(policy, "timing_schema", "upstream"),
+            "feedback_cadence_commands": getattr(policy,"feedback_cadence_commands",1 if cfg.protocol.feedback else None),
+            "feedback_semantics": getattr(policy,"feedback_semantics",None),
+            "measured_feedback_updates": len(getattr(policy,"timings",{}).get('feedback_seconds',[])),
+            "optimizer_diagnostics": getattr(policy.solver,"diagnostics",[]),
             "normalization": "training_checkpoint"
             if metadata.get("model_family") == "fourier"
             or metadata.get("observation_keys") == ["pixels", "proprio"]

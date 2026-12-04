@@ -1,0 +1,36 @@
+# Baseline training import. Native evaluation and velocity-only structured models are gated.
+environment:
+  name: robocasa_drawer
+  id: RoboCasa/H50-OpenDrawer-legacy
+  family: robotics
+  kwargs:
+    source_kind: robocasa
+    task: OpenDrawer
+  image_size: 128
+  observation_keys: [pixels]
+  rendering:
+    camera: robot0_agentview_left
+    convention: released_source_bytes
+    native_evaluation: not_yet_validated
+  action:
+    kinds: [command, command, command, command, command, command, command, command, command, command, command, command]
+    scale: [1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0, 1.0]
+    dt: 0.05
+    units: [native_command, native_command, native_command, native_command, native_command, native_command, native_command,
+      native_command, native_command, native_command, native_command, native_command]
+    low: [-1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1, -1]
+    high: [1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1, 1]
+  benchmark: project_extension
+  dataset: robocasa_drawer_h50
+  evaluation:
+    num_eval: 2
+    budget: 500
+dataset:
+  environment: robocasa_drawer
+  format: robotics
+  source: https://utexas.box.com/shared/static/d8a0g5827kbm4ufk3p1tbuz3idstgum8.hdf5
+  revision: robocasa-registry-9f14a76cde2b87c473cbbc5a87eb975b80c2cab6
+  sha256: a06a56970271840eece5db33ab1efce37a3221318098f5c9dd45bff28c8df7be
+  checksum_authority: project acquisition; publisher digest unavailable
+  collection_policy: official50_demos filter; remaining4episodes split2validation/2test; legacy train mask has dangling
+    demo_55 and must not be silently intersected

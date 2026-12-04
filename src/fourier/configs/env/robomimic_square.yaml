@@ -1,0 +1,27 @@
+# Project adaptation of official Square PH data, NOT a published WM reproduction.
+# Native 20 Hz OSC pose deltas; Fourier converts six pose channels to rates.
+environment:
+  name: robomimic_square
+  id: robomimic/NutAssemblySquare-v141
+  family: robotics
+  kwargs: {source_kind: robomimic, task: NutAssemblySquare}
+  image_size: 140
+  observation_keys: [pixels]
+  rendering: {camera: agentview, convention: upright, simulator: robosuite1.4.1-mujoco2.3.7}
+  action:
+    kinds: [delta, delta, delta, delta, delta, delta, command]
+    scale: [0.05, 0.05, 0.05, 0.5, 0.5, 0.5, 1.0]
+    dt: 0.05
+    units: [m/s, m/s, m/s, rad/s, rad/s, rad/s, gripper_command]
+    low: [-1, -1, -1, -1, -1, -1, -1]
+    high: [1, 1, 1, 1, 1, 1, 1]
+  benchmark: project_extension
+  dataset: robomimic_square_ph_v141
+dataset:
+  environment: robomimic_square
+  format: robotics
+  source: https://downloads.cs.stanford.edu/downloads/rt_benchmark/square/ph/low_dim_v141.hdf5
+  revision: robomimic-v0.3.0-40e427a695a9f085d3fc0f70ffb0d687a10802c8
+  sha256: afc1fc1bd72193d1fd89c689b738cb9eb1a17352217aea2a2e029ccc49eefcbd
+  checksum_authority: project acquisition 2026-11-17; publisher digest unavailable
+  collection_policy: official PH 200 demonstrations; train180/validation10/test10 project holdout

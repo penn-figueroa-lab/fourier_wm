@@ -1,0 +1,27 @@
+# One goal-conditioned task per checkpoint. Change kwargs.suite/task together
+# with a pinned source import for another task. No language encoder is implied.
+environment:
+  name: libero
+  id: LIBERO/demonstration-task
+  family: robotics
+  kwargs: {source_kind: libero, suite: libero_goal, task: turn_on_the_stove}
+  image_size: 128
+  observation_keys: [pixels]
+  rendering: {camera: agentview, convention: opengl_source_bytes}
+  action:
+    kinds: [delta, delta, delta, delta, delta, delta, command]
+    scale: [0.05, 0.05, 0.05, 0.5, 0.5, 0.5, 1.0]
+    dt: 0.05
+    units: [m/s, m/s, m/s, rad/s, rad/s, rad/s, gripper_command]
+    low: [-1, -1, -1, -1, -1, -1, -1]
+    high: [1, 1, 1, 1, 1, 1, 1]
+  benchmark: project_extension
+  dataset: libero_stove
+dataset:
+  environment: libero
+  format: robotics
+  source: https://huggingface.co/datasets/yifengzhu-hf/LIBERO-datasets/resolve/f13aa24a3da8c43c7225569f28c562979fa0e35a/libero_goal/turn_on_the_stove_demo.hdf5
+  revision: f13aa24a3da8c43c7225569f28c562979fa0e35a
+  sha256: 387fc10747696b80dea6ed8d7f2beaa162bf92ae11750b241073cbd33aac73d5
+  checksum_authority: Hugging Face published LFS SHA256
+  collection_policy: official 50 demos; seeded whole-demo train40/validation5/test5 project holdout

@@ -24,13 +24,14 @@ def stack_parameters(parameters):
         {"autonomous_matrix", "B"},
         {"autonomous_matrix", "B", "bilinear_control"},
         {"autonomous_matrix", "B", "omega_f", "omega_g", "fourier_f", "fourier_g"},
+        {"autonomous_matrix", "B", "omega_f", "omega_g", "fourier_f", "fourier_g", "bilinear_control"},
     ]
     if keys not in allowed or any(set(head) != keys for head in heads):
         raise ValueError("Unexpected parameter keys")
     return {key: jnp.asarray(np.stack([p[key] for p in heads]), dtype=jnp.float32) for key in keys}
 
 
-def make_sqp(
+def make_projected_gn(
     horizon=25,
     action_dim=2,
     iterations=10,
@@ -41,6 +42,7 @@ def make_sqp(
     max_step=1.0,
     lower=None,
     upper=None,
+    derivative_mode="analytic",
 ):
     """Return JIT solve(params, z0[B,D], goal[B,D], initial[B,H,m]).
 
@@ -58,6 +60,8 @@ def make_sqp(
         raise ValueError("Options must be finite")
     if min(smoothness, magnitude) < 0 or min(damping, bound, max_step) <= 0:
         raise ValueError("Invalid regularization or action limits")
+    if derivative_mode not in {"analytic", "autodiff"}:
+        raise ValueError("Choose analytic or autodiff derivatives")
     n = horizon * action_dim
     lower = np.full(action_dim, -bound) if lower is None else np.asarray(lower)
     upper = np.full(action_dim, bound) if upper is None else np.asarray(upper)
@@ -68,8 +72,7 @@ def make_sqp(
         or (lower >= upper).any()
     ):
         raise ValueError("Invalid per-channel command bounds")
-    lower_flat, upper_flat = jnp.tile(lower, horizon), jnp.tile(upper, horizon)
-    difference = jnp.eye(n)[action_dim:] - jnp.eye(n)[:-action_dim]
+    difference = np.eye(n, dtype=np.float32)[action_dim:] - np.eye(n, dtype=np.float32)[:-action_dim]
     slew_denominator = max((horizon - 1) * action_dim, 1)
 
     def one(p, state, controls):
@@ -83,6 +86,8 @@ def make_sqp(
             features_f = jnp.concatenate((jnp.sin(pf), jnp.cos(pf)))
             features_g = jnp.concatenate((jnp.sin(pg), jnp.cos(pg)))
             control = p["B"] + (p["fourier_g"] @ features_g).reshape(z.shape[-1], action_dim)
+            if "bilinear_control" in p:
+                control = control + jnp.einsum("dmj,j->dm", p["bilinear_control"], z)
             return z + p["autonomous_matrix"] @ z + p["fourier_f"] @ features_f + control @ u, None
 
         return jax.lax.scan(step, state, controls)[0]
@@ -91,6 +96,45 @@ def make_sqp(
     derivatives = jax.vmap(
         jax.vmap(jax.jacfwd(one, argnums=2), in_axes=(None, 0, 0)), in_axes=(0, None, None)
     )
+
+    def one_linearized(p, state, controls):
+        """Propagate only action tangents; no dense state Jacobian or AD trace."""
+        width = state.shape[-1]
+        initial = (state, jnp.zeros((width, n), dtype=state.dtype))
+
+        def step(carry, item):
+            z, tangent = carry
+            index, u = item
+            control = p["B"]
+            next_z = z + p["autonomous_matrix"] @ z
+            next_tangent = tangent + p["autonomous_matrix"] @ tangent
+            if "omega_f" in p:
+                for suffix in ["f", "g"]:
+                    omega = p["omega_" + suffix]
+                    phase = omega @ z
+                    feature = jnp.concatenate((jnp.sin(phase), jnp.cos(phase)))
+                    phase_tangent = omega @ tangent
+                    derivative = jnp.concatenate((jnp.cos(phase)[:, None] * phase_tangent,
+                                                  -jnp.sin(phase)[:, None] * phase_tangent))
+                    if suffix == "f":
+                        next_z = next_z + p["fourier_f"] @ feature
+                        next_tangent = next_tangent + p["fourier_f"] @ derivative
+                    else:
+                        weight = p["fourier_g"].reshape(width, action_dim, -1)
+                        control = control + (p["fourier_g"] @ feature).reshape(width, action_dim)
+                        effective = jnp.einsum("dmf,m->df", weight, u)
+                        next_tangent = next_tangent + effective @ derivative
+            if "bilinear_control" in p:
+                control = control + jnp.einsum("dmj,j->dm", p["bilinear_control"], z)
+                next_tangent = next_tangent + jnp.einsum("dmj,m,jk->dk", p["bilinear_control"], u, tangent)
+            injection = jax.lax.dynamic_update_slice(jnp.zeros_like(tangent), control,
+                                                     (0, index * action_dim))
+            return (next_z + control @ u, next_tangent + injection), None
+
+        return jax.lax.scan(step, initial, (jnp.arange(horizon), controls))[0]
+
+    linearizations = jax.vmap(jax.vmap(one_linearized, in_axes=(None, 0, 0)),
+                             in_axes=(0, None, None))
 
     def endpoint(p, z, u):
         value = heads(p, z, u)
@@ -112,20 +156,32 @@ def make_sqp(
         batch, width = z.shape
         d = width * p["B"].shape[0]
         target = jnp.tile(goal, (1, p["B"].shape[0]))
-        reg = (2 * smoothness * d / slew_denominator) * (difference.T @ difference)
-        reg = reg + 2 * magnitude * d / n * jnp.eye(n)
+        # Other planners can enable JAX x64 globally. Preserve this call's
+        # control dtype instead of promoting FP32 rollouts through constants.
+        lower_array = jnp.asarray(lower, dtype=initial.dtype)
+        upper_array = jnp.asarray(upper, dtype=initial.dtype)
+        lower_flat, upper_flat = jnp.tile(lower_array, horizon), jnp.tile(upper_array, horizon)
+        difference_array = jnp.asarray(difference, dtype=initial.dtype)
+        identity = jnp.eye(n, dtype=initial.dtype)
+        reg = (2 * smoothness * d / slew_denominator) * (difference_array.T @ difference_array)
+        reg = reg + 2 * magnitude * d / n * identity
 
         def iteration(_, u):
             flat = u.reshape(batch, n)
-            residual = endpoint(p, z, u) - target
-            jacobian = derivatives(p, z, u).transpose(1, 0, 2, 3, 4).reshape(batch, d, n)
+            if derivative_mode == "analytic":
+                value, tangent = linearizations(p, z, u)
+                residual = value.transpose(1, 0, 2).reshape(batch, d) - target
+                jacobian = tangent.transpose(1, 0, 2, 3).reshape(batch, d, n)
+            else:
+                residual = endpoint(p, z, u) - target
+                jacobian = derivatives(p, z, u).transpose(1, 0, 2, 3, 4).reshape(batch, d, n)
             gradient = 2 * jnp.einsum("bdi,bd->bi", jacobian, residual) + flat @ reg
-            normal = 2 * jacobian.transpose(0, 2, 1) @ jacobian + reg + damping * jnp.eye(n)
+            normal = 2 * jacobian.transpose(0, 2, 1) @ jacobian + reg + damping * identity
             direction = jnp.linalg.solve(normal, gradient[..., None])[..., 0]
             direction *= jnp.minimum(
                 1.0, max_step / jnp.maximum(jnp.max(jnp.abs(direction), -1, keepdims=True), 1e-8)
             )
-            alphas = jnp.array([1.0, 0.5, 0.25, 0.125, 0.0])
+            alphas = jnp.array([1.0, 0.5, 0.25, 0.125, 0.0], dtype=initial.dtype)
             candidates = jnp.clip(
                 flat[:, None] - alphas[None, :, None] * direction[:, None], lower_flat, upper_flat
             )
@@ -138,7 +194,7 @@ def make_sqp(
             ]
 
         return jax.lax.fori_loop(
-            0, iterations, iteration, jnp.clip(initial, jnp.asarray(lower), jnp.asarray(upper))
+            0, iterations, iteration, jnp.clip(initial, lower_array, upper_array)
         )
 
     return jax.jit(solve), jax.jit(cost)
@@ -154,7 +210,7 @@ def shift_warm_start(controls, executed_steps):
 
 
 # SWM protocol adapter; the supplied JAX kernels above are unchanged.
-class SWMSQPSolver:
+class LegacyProjectedGNSolver:
     def __init__(
         self,
         cost,
@@ -254,7 +310,7 @@ class SWMSQPSolver:
                 raise ValueError(
                     "Compass initialization requires eight starts and two symmetric, state-independent velocity/displacement channels with checkpoint action metadata"
                 )
-        self._solve, self._cost = make_sqp(
+        self._solve, self._cost = make_projected_gn(
             horizon=config.horizon * config.action_block,
             action_dim=self._primitive_dim,
             **self.options,
@@ -328,7 +384,8 @@ class SWMSQPSolver:
             for k, v in info_dict.items()
         }
         with torch.no_grad():
-            current = model.encode(dict(local))["emb"][:, -1]
+            encoded = local.get("emb")
+            current = encoded[:, -1] if encoded is not None else model.encode(dict(local))["emb"][:, -1]
             expanded = {k: v.unsqueeze(1) if torch.is_tensor(v) else v for k, v in local.items()}
             goal = self.cost.encode_goal(model, expanded)[:, -1]
         z = jnp.asarray(current.float().cpu().numpy())

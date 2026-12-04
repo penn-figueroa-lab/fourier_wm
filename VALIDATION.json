@@ -1,263 +1,123 @@
 {
-  "schema_version": 1,
-  "date": "2026-11-12",
+  "schema_version": 3,
+  "date": "2026-12-04",
+  "checked_utc": "2026-12-04T22:06:21.175669+00:00",
+  "scope": "Reviewed public working-tree portability and complete CPU regression suite. This is not a fresh reproduction of benchmark tables or full GPU qualification.",
   "release_ready": false,
   "upstream": {
     "ok": true,
+    "revision": "21446f1ede6d5284e981bd7b47f432b994e6d812",
     "expected_tree": "b4ea0f6e08ddd22c2fc74344de2f5577b9f563ed",
-    "manifest_tree": "b4ea0f6e08ddd22c2fc74344de2f5577b9f563ed",
-    "changed": [],
-    "checked_files": 357
+    "checked_files": 357,
+    "changed": []
   },
-  "configuration": {
-    "canonical_location": "src/fourier/configs",
-    "environment_files": 15,
-    "project_docs_consolidated_into_readme": true,
-    "root_config_alias_removed": true,
-    "resolved_configurations_compared": 66,
-    "resolved_configuration_differences": 0,
-    "scope": "Layout reorganization compared across 11 environments, three model families and default/closed-loop protocols; resolved settings unchanged."
-  },
-  "data_workflow": {
-    "http_resume_and_checksum_tests": true,
-    "bounded_retries_and_writer_locks": true,
-    "atomic_safe_hdf5_extraction": true,
-    "empty_folder_download_train_evaluate": true,
-    "live_pinned_huggingface_urls": {
-      "pusht": 200,
-      "cube": 200,
-      "tworoom": 200
+  "checks": {
+    "dependency_lock": {
+      "command": "uv lock --check",
+      "passed": true,
+      "resolved_packages": 178
     },
-    "live_ogbench_validation_download_checksum_verified": true,
-    "official_ogbench_limited_export": {
-      "train_episodes": 1,
-      "validation_episodes": 1,
-      "source_states_and_actions_checked": true,
-      "limited_data_rejected_by_full_training": true
+    "diff_whitespace": {
+      "command": "git diff --check",
+      "passed": true
+    },
+    "test_discovery": {
+      "command": "python -m pytest -q -ra (includes collection)",
+      "collected": 396,
+      "collection_errors": 0
+    },
+    "targeted_cpu_regressions": {
+      "command": "python -m pytest -q tests/test_auxiliary_losses.py tests/test_auxiliary_training.py tests/test_box_qp.py tests/test_gauss_newton.py tests/test_ilqr.py tests/test_regularized_gn.py tests/test_trajectory_metrics.py tests/test_workspace_artifacts.py",
+      "passed": 93,
+      "failed": 0,
+      "seconds": 19.16,
+      "coverage": [
+        "Matryoshka and action-mask loss values and derivatives",
+        "Exact auxiliary-objective checkpoint continuation",
+        "Box-QP feasibility and independent optimality references",
+        "Gauss-Newton and iLQR derivative/control contracts",
+        "Regularized GN numerical checks",
+        "Trajectory metric reconstruction",
+        "Artifact registration, provenance, verified replication and cache guards"
+      ]
+    },
+    "public_source_screening": {
+      "paths_scanned": 509,
+      "credential_pattern_findings": 0,
+      "personal_account_or_cluster_path_findings": 0,
+      "note": "Pattern screening is not a guarantee that every possible secret is recognizable."
+    },
+    "full_cpu_regressions": {
+      "command": "python -m pytest -q -ra",
+      "passed": 395,
+      "failed": 0,
+      "skipped": 1,
+      "skip_reason": "CUDA-only numerical test intentionally skipped with GPUs hidden",
+      "warnings": 222,
+      "seconds": 203.83,
+      "log_sha256": "b7d13544c8333a053bc2d076cfce1a3de626af40ff9867d31aebfa2e8fd814a2"
+    },
+    "python_syntax": {
+      "parsed_modules": 98,
+      "syntax_errors": 0
+    },
+    "installer_syntax": {
+      "command": "bash -n scripts/install-robotics.sh",
+      "passed": true
+    },
+    "ci_template": {
+      "path": "docs/ci/portable-checks.yml",
+      "enabled": false,
+      "reason": "Repository OAuth authorization lacks the separate workflow permission"
+    },
+    "deformable_integration": {
+      "passed": 8,
+      "failed": 0,
+      "seconds": 2.52,
+      "scope": "Native-push/primitive semantics, dense execution gate, relocatable provenance and composite dependencies, deterministic simulator-bridge contracts; no native PyFlex execution."
+    },
+    "existing_configuration_parity": {
+      "configurations": 120,
+      "differences": 0,
+      "excluded_new_field": "preparation.parent_budget=null"
     }
   },
-  "portability": {
-    "packaged_environment_files": 13,
-    "wheel_config_discovery_from_other_working_directory": true,
-    "locked_dependency_resolution": true
+  "test_environment": {
+    "python": "3.11",
+    "torch": "2.11.0+cu128",
+    "CUDA_VISIBLE_DEVICES": "",
+    "JAX_PLATFORMS": "cpu",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "gpu_work_started": false,
+    "HF_HUB_OFFLINE": "1",
+    "TRANSFORMERS_OFFLINE": "1",
+    "WANDB_MODE": "offline",
+    "PYTHONPATH": "src:stable-worldmodel"
   },
-  "parcc_checkpoint_compatibility": {
-    "exact": true,
-    "maximum_errors": {
-      "fourier_predicted_emb": 0.0,
-      "lewm_predicted_emb": 0.0,
-      "dinowm_predicted_emb": 0.0,
-      "dinowm_predicted_pixels_emb": 0.0,
-      "dinowm_predicted_action_emb": 0.0
-    },
-    "input": "Recorded validation images/actions, Fourier context1 and LeWM/DINO context3, three future five-action blocks",
-    "reference": "Original PARCC ablation-code snapshot c09e08abc5a0f12ac5a77aee53c4df0ea9e3d60c547dbcb34e105ac64f5974e3",
-    "scope": "Deterministic CPU rollout probe, not a full benchmark rerun"
-  },
-  "tworoom_existing_weights": {
-    "seeds": [
-      42,
-      43,
-      44
-    ],
-    "strict_load_and_deterministic_inference_probe_exact": true,
-    "single_five_step_endpoint_per_clip": true,
-    "three_endpoint_training_claim": false
-  },
-  "limits": [
-    "The cleaned checkout is newer than the frozen PARCC training snapshots. Exact resume requires the original source/dependency identity and full resume checkpoint.",
-    "Deterministic rollout probes and short pipeline tests do not reproduce a complete benchmark or prove convergence. Longer PointMaze pilot results are recorded outside Git.",
-    "Full acceptance across all experimental adapters and cluster GPU configurations remains incomplete. Native-force history dynamics support CEM; single-state SQP/TV-LQR cannot substitute."
+  "limitations": [
+    "The complete native-simulator benchmark matrix, model training, and GPU speed measurements were not rerun for this publication check.",
+    "A fresh-machine installation was not executed in this check; the dependency lock resolves and the staged CI template specifies a frozen installation but is not enabled.",
+    "Each worker and frozen experiment still requires its own simulator, source, dependency, checkpoint and protocol qualification.",
+    "Existing exact-resume experiments retain their frozen source and full checkpoints; this working tree must not replace them implicitly.",
+    "An original-project license has not been selected. Existing upstream and adapted-asset license notices are retained.",
+    "The historical campaign-specific validation receipt is retained in the private migration evidence; its old job statuses and source hashes are not current release evidence."
   ],
-  "training_reader": {
-    "implementation": "project-owned selected-frame HDF5 proxy; native reader resolution and indexing reused",
-    "model_families": [
-      "fourier",
-      "lewm",
-      "dinowm"
-    ],
-    "images_and_dense_native_commands_bitwise_equal": true,
-    "dense_current_proprioception_preserved": true,
-    "adjacent_history_padding_equal": true,
-    "spawn_workers_checked": [
-      0,
-      2
-    ],
-    "short_training_weights_bitwise_equal_for_all_three_families": true,
-    "exact_interrupted_training_recovery": true,
-    "non_hdf5_reader_unchanged": true,
-    "local_throughput_pilot": {
-      "model": "fourier",
-      "environment": "pointmaze",
-      "batch_size": 128,
-      "workers": 2,
-      "precision": "bf16-mixed",
-      "timed_steps": 9,
-      "original_step_ms": 590.9569466667664,
-      "selected_step_ms": 349.07534644783783,
-      "speedup": 1.6929208913785974,
-      "final_loss_equal": true,
-      "scope": "One-episode official-release smoke export, warm local cache, RTX3090Ti, optimizer lr=0, no Lightning/checkpoint overhead; concurrent local work possible. Not a PARCC or full-campaign speed claim."
-    }
+  "publication_cpu_checks_passed": true,
+  "qualified_compatibility_repairs": [
+    "Explicit command-dtype constants keep legacy projected GN float32 scans valid when another JAX planner enables x64; regression covers analytic and autodiff modes.",
+    "Robotics export supports optional feedback and horizon telemetry on valid minimal CEM policies, matching generic evaluator defaults; complete command-budget tests pass."
+  ],
+  "tested_python_source_identity": {
+    "files": 98,
+    "path_and_sha256_digest": "d098c8654581018f3dc4ac0e8cf088a17dbdaf332fa5fce0e2551dd7baa7a46d",
+    "algorithm": "SHA256 over ordered relative path + NUL + binary SHA256(file), source modules then tests"
   },
-  "previous_source_code_sha256": "da05361c65be521f9bfcc627da8c4a7b324a126482ba29a0037602dff5142d97",
-  "source_code_sha256": "ffa69a1312efb38239d1a6633230d4e85787f60788d7f60f4440f440aaeb9be4",
-  "scene": {
-    "external_checks": 7,
-    "regression_checks": 41,
-    "synthetic_cpu_train_validation_reload": [
-      "fourier",
-      "lewm",
-      "dinowm"
-    ],
-    "recorded_action_replay_steps": 3,
-    "maximum_qpos_error": 8.004727991590965e-05,
-    "four_lock_combinations_checked": true,
-    "split_policy": "90/5/5 complete episodes, fixed seed42",
-    "allocated_full_release_checks": "pending; mandatory before training",
-    "scope": "Scene project benchmark only; earlier complete-suite results apply to previous_source_code_sha256"
-  },
-  "previous_validation": {
-    "package": "fourier-wm-validation",
-    "version": "0.9.5",
-    "revision": "8d75ed53c81eaa99f4a717bc230fba6256f3c4fc",
-    "wheel": "fourier_wm_validation-0.9.5-py3-none-any.whl",
-    "wheel_sha256": "fffaf32a77b59ebf0117c3d6e56e459b726ea4991bcf2db4a751490d6fced249",
-    "local_results": {
-      "broad_suite": {
-        "passed": 176,
-        "failed": 1,
-        "skipped": 2,
-        "failure": "Outdated Scene custom-data fixture; updated to assert the required provenance rejection"
-      },
-      "final_focused_suite": {
-        "passed": 13,
-        "failed": 0,
-        "scope": "12 deformable checks plus corrected Scene guard"
-      },
-      "scope": "Broad regression suite plus focused reruns; full current suite to be checked in allocated PARCC job"
-    }
-  },
-  "validation": {
-    "package": "fourier-wm-validation",
-    "version": "0.9.8",
-    "revision": "765dece6efc9033e248eb98e5f51f357cdebccc1",
-    "wheel": "fourier_wm_validation-0.9.8-py3-none-any.whl",
-    "wheel_sha256": "d00d7c7380218aee5e50d79c04b7a6b949a76dac1e2e77e1261a2a52d636d9ba",
-    "local_focused_suite": {
-      "passed": 42,
-      "failed": 0,
-      "scope": "Native child driver/preload preservation plus prior causal-action, replay recovery, loader parity and exact training recovery checks"
-    },
-    "parcc_dense_native_gpu": "Failed preflight10505185 with EGL permission warnings/native crash; diagnosed launcher-path fix awaits allocated validation"
-  },
-  "deformable": {
-    "scope": "Released Rope/Granular import and optional native-push baseline bridge; not primitive-rate Fourier training",
-    "release_revision": "d5c69e8fe60c3ed6b01d2f6e88fbfd66be078e57",
-    "original_code_revision": "0a9492fa12044b852ae9e001cc74604b79c8bb0c",
-    "episode_split": "900 train / 100 validation per task, original torch.randperm seed42",
-    "time_unit": "one variable-duration complete push",
-    "local_focused_checks": 12,
-    "interrupted_conversion_recovery": true,
-    "zero_and_spawn_workers": [
-      0,
-      2
-    ],
-    "data_move_preserves_identity": true,
-    "full_release_import": "complete; source values verified locally and on PARCC",
-    "native_pyflex_replay": "local Rope and Granular dense replay passed on RTX3090Ti; allocated B200 check pending",
-    "b200_mig_pyflex_compatibility": "not validated",
-    "old_configuration_parity": {
-      "configurations": 66,
-      "differences": 0
-    },
-    "vendored_upstream": {
-      "ok": true,
-      "expected_tree": "b4ea0f6e08ddd22c2fc74344de2f5577b9f563ed",
-      "manifest_tree": "b4ea0f6e08ddd22c2fc74344de2f5577b9f563ed",
-      "changed": [],
-      "checked_files": 357
-    },
-    "http_recovery": {
-      "premature_eof_keeps_partial": true,
-      "bounded_range_responses_supported": true,
-      "invalid_range_cannot_change_prefix": true,
-      "complete_digest_still_required": true,
-      "local_import_and_download_checks": 27
-    }
-  },
-  "dense_deformable": {
-    "scope": "New matched primitive-step project benchmark; not native whole-push published results",
-    "dt_seconds": 0.016666666666666666,
-    "source_parents": {
-      "train": 900,
-      "validation": 100
-    },
-    "window_frames": 101,
-    "models": [
-      "fourier",
-      "lewm",
-      "dinowm"
-    ],
-    "training_seeds": [
-      42,
-      43,
-      44
-    ],
-    "epochs": 10,
-    "local_real_data_learning_and_reload_resume": {
-      "models": 3,
-      "steps_each": 2,
-      "passed": true
-    },
-    "focused_local_checks": {
-      "passed": 41,
-      "failed": 0,
-      "scope": "Causal commanded actions, replay storage/recovery, source import, loader parity and exact interrupted training recovery"
-    },
-    "parcc_runtime_cpu_install": {
-      "job": "10504669",
-      "passed": true
-    },
-    "parcc_native_gpu_check": "pending allocation",
-    "complete_dense_exports": "pending allocated replay",
-    "primitive_closed_loop_evaluation": "not implemented; explicit error",
-    "runtime_recovery": {
-      "failed_job": "10506607",
-      "stage": "DRM-only EGL/CUDA identity matching before data/training",
-      "fix": "Map EGL_NV_device_cuda handles to allocated CUDA PCI; retain allocated-node driver paths",
-      "local_nvidia_graphics_and_pyflex_probe": true,
-      "local_regression_checks": 42,
-      "full_models_restarted": false,
-      "b200_validation": "pending compact-format preflight",
-      "previous_failed_job": "10505185",
-      "local_nvidia_egl_with_hidden_drm_paths": true
-    },
-    "compact_storage": {
-      "recipe_version": 3,
-      "per_frame_simulator_state_saved": false,
-      "model_inputs": [
-        "pixels",
-        "action"
-      ],
-      "audit_only_columns": [
-        "proprio",
-        "command_target",
-        "primitive_index",
-        "source_episode",
-        "source_push"
-      ],
-      "actual_local_native_windows": 4,
-      "frames_per_window": 101,
-      "tasks": [
-        "rope",
-        "granular"
-      ],
-      "source_parent_split_unchanged": true,
-      "all_three_models_train_reload_resume_without_state": true,
-      "training_steps_per_model": 2,
-      "full_data_generated": false,
-      "exact_reset_evaluation": "Requires original-source replay or a separately validated task-state cache"
-    }
+  "upstream_integration": {
+    "publication_base": "cbe95b7",
+    "merged_origin_main": "3c25040060d0e15a127643ccf59b135f913584cc",
+    "preserved": "Rope/Granular endpoint import, dense primitive replay, source/parent split verification and allocated driver library handling.",
+    "native_pyflex_gpu_qualification": "Not run; dense closed-loop evaluation still explicitly unavailable."
   }
 }

@@ -1,0 +1,26 @@
+# Keep mixed-quality trajectories for prediction; native success qualifies goals.
+environment:
+  name: robomimic_can_mg
+  id: RoboMimic/PickPlaceCan-MG-v141
+  family: robotics
+  kwargs: {source_kind: robomimic_mg, task: PickPlaceCan}
+  image_size: 140
+  observation_keys: [pixels]
+  rendering: {camera: agentview, convention: upright, simulator: robosuite1.4.1-mujoco2.3.7}
+  action:
+    kinds: [delta, delta, delta, delta, delta, delta, command]
+    scale: [0.05, 0.05, 0.05, 0.5, 0.5, 0.5, 1.0]
+    dt: 0.05
+    units: [m/s, m/s, m/s, rad/s, rad/s, rad/s, gripper_command]
+    low: [-1, -1, -1, -1, -1, -1, -1]
+    high: [1, 1, 1, 1, 1, 1, 1]
+  benchmark: project_extension
+  dataset: robomimic_can_mg_v141
+dataset:
+  environment: robomimic_can_mg
+  format: robotics
+  source: https://downloads.cs.stanford.edu/downloads/rt_benchmark/can/mg/demo_v141.hdf5
+  revision: robomimic-v0.3.0-40e427a695a9f085d3fc0f70ffb0d687a10802c8
+  sha256: 5cbe51169ad4ae7fadd7bbb7fbf2ccccbccc2deb55f33f6c3a06cc5a45cc4976
+  checksum_authority: project acquisition2026-11-19; publisher digest unavailable
+  collection_policy: 3900 mixed-quality SAC trajectories; whole-demo3510/195/195 project holdout, seed42

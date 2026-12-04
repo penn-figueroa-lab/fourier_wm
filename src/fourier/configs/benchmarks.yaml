@@ -1,4 +1,4 @@
-# Shared protocols, planners and publication priority. Environment/data details are in env/*.yaml.
+# Shared protocols and benchmark provenance.
 protocol:
   deformable:
     name: deformable_dataset_goal
@@ -14,7 +14,8 @@ protocol:
     budget_status: Project comparison on held-out dataset goals; one step is a complete push, not a physics step. Not published DINO-WM/LaLa task sampling.
   dinowm_paper:
     name: d4rl_image_history
-    allowed_environments: [dinowm_pointmaze]
+    allowed_environments:
+    - dinowm_pointmaze
     num_eval: 50
     goal_source: random_state
     success_check: replan_boundary
@@ -26,11 +27,13 @@ protocol:
     feedback: false
     feedback_q: 1.0
     feedback_r: 1.0
-    budget_status: image-only project adaptation with three-frame context and a 250-step cap; DINO-WM's
-      proprioceptive 98% result is not a matched baseline
+    budget_status: image-only project adaptation with three-frame context and a 250-step
+      cap; DINO-WM's proprioceptive 98% result is not a matched baseline
   swm_table1:
     name: swm_table1
-    allowed_environments: [pusht, cube]
+    allowed_environments:
+    - pusht
+    - cube
     num_eval: 50
     goal_offset: 25
     budget: 50
@@ -42,6 +45,9 @@ protocol:
   closed_loop:
     name: closed_loop
     horizon_schedule: fixed
+    plan_once: false
+    bound_candidates: false
+    seed_by_task: false
     allowed_environments: null
     num_eval: 100
     goal_offset: 25
@@ -64,7 +70,8 @@ protocol:
     feedback_r: 1.0
   swm_paper:
     name: swm_paper
-    allowed_environments: [pusht]
+    allowed_environments:
+    - pusht
     num_eval: 50
     goal_offset: 25
     budget: 50
@@ -75,7 +82,10 @@ protocol:
     feedback_r: 1.0
   lewm_paper:
     name: lewm_paper
-    allowed_environments: [pusht, cube, tworoom]
+    allowed_environments:
+    - pusht
+    - cube
+    - tworoom
     num_eval: 50
     goal_offset: 25
     budget: 50
@@ -85,14 +95,43 @@ protocol:
     feedback_q: 1.0
     feedback_r: 1.0
 planner:
+  ilqr:
+    name: ilqr
+    iterations: 30
+    starts: 8
+    damping: 0.01
+    max_step: 1.0
+    compile_mode: null
+    objective_smoothness: 0.1
+    objective_magnitude: 0.0
+    damping_convention: mean
+    step_norm: l2
+    require_cuda: true
+  ilqr_restored:
+    name: ilqr
+    iterations: 30
+    starts: 8
+    damping: 0.01
+    max_step: 1.0
+    compile_mode: null
+    objective_smoothness: 0.1
+    objective_magnitude: 0.0
+    damping_convention: legacy_sum
+    step_norm: linf
+    require_cuda: true
+  gradient:
+    name: gradient
+    n_steps: 30
+    num_samples: 8
+    lr: 0.1
   cem:
     name: cem
     num_samples: 300
     n_steps: 30
     topk: 30
     var_scale: 1.0
-  sqp:
-    name: sqp
+  legacy_projected_gn:
+    name: legacy_projected_gn
     iterations: 10
     starts: 8
     initialization: gaussian
@@ -102,39 +141,59 @@ planner:
     damping: 0.01
     bound: 3.0
     max_step: 1.0
-paper_priority: [swm, lewm, dinowm]
+paper_priority:
+- swm
+- lewm
+- dinowm
 published:
   swm:
-    environments: [pusht, cube]
+    environments:
+    - pusht
+    - cube
     protocol: swm_table1
-    train_models: [fourier]
+    train_models:
+    - fourier
     history: 3
     epochs: 10
-    training_evidence: Appendix I delegates to original publications; Fourier uses the LeWM 10-epoch encoder/dynamics
-      budget.
-    evaluation_evidence: Push-T Appendix I; Cube uses pinned released cube.yaml and solver/cem.yaml because
-      Appendix I only details Push-T.
+    training_evidence: Appendix I delegates to original publications; Fourier uses
+      the LeWM 10-epoch encoder/dynamics budget.
+    evaluation_evidence: Push-T Appendix I; Cube uses pinned released cube.yaml and
+      solver/cem.yaml because Appendix I only details Push-T.
     unresolved:
-      dinowm: SWM source defaults to 10 epochs but Appendix I delegates to DINO-WM whose paper and source
-        specify 100. Reuse the published result; baseline retraining needs an explicit resolved protocol.
+      dinowm: SWM source defaults to 10 epochs but Appendix I delegates to DINO-WM
+        whose paper and source specify 100. Reuse the published result; baseline retraining
+        needs an explicit resolved protocol.
   lewm:
-    environments: [pusht, cube, tworoom, reacher]
+    environments:
+    - pusht
+    - cube
+    - tworoom
+    - reacher
     protocol: lewm_paper
-    train_models: [fourier]
+    train_models:
+    - fourier
     history: 3
     epochs: 10
     environment_overrides:
       tworoom:
         history: 1
-    training_evidence: Appendices D/E; 10 epochs, history one for TwoRoom and three for Push-T/Cube; DINO-WM
-      excludes proprioception unless specified.
-    evaluation_evidence: Appendices D/F.1; offset 25, budget 50; CEM 30 iterations for Push-T and 10 otherwise.
+    training_evidence: Appendices D/E; 10 epochs, history one for TwoRoom and three
+      for Push-T/Cube; DINO-WM excludes proprioception unless specified.
+    evaluation_evidence: Appendices D/F.1; offset 25, budget 50; CEM 30 iterations
+      for Push-T and 10 otherwise.
     unresolved: {}
   dinowm:
-    environments: [pusht, reacher, dinowm_pointmaze, dinowm_wall, rope, granular, wall_random, pushobj,
-      granular_random]
+    environments:
+    - pusht
+    - reacher
+    - dinowm_pointmaze
+    - dinowm_wall
+    - wall_random
+    - pushobj
     protocol: dinowm_paper
-    train_models: [fourier, lewm]
+    train_models:
+    - fourier
+    - lewm
     epochs: 100
     history: 3
     frameskip: 5
@@ -143,23 +202,14 @@ published:
         history: 1
       wall_random:
         history: 1
-      rope:
-        history: 1
-        frameskip: 1
-      granular:
-        history: 1
-        frameskip: 1
-      granular_random:
-        history: 1
-        frameskip: 1
-    training_evidence: Appendix A.9 and pinned conf/train.yaml; episode split and environment-specific
-      frameskip/history must use the original dataset loader.
-    evaluation_evidence: Original plan configs; random-state goals and MPC, not the SWM dataset-offset
-      task sampler.
+    training_evidence: Appendix A.9 and pinned conf/train.yaml; episode split and
+      environment-specific frameskip/history must use the original dataset loader.
+    evaluation_evidence: Original plan configs; random-state goals and MPC, not the
+      SWM dataset-offset task sampler.
     unresolved:
-      optimizer: Paper predictor LR 5e-5 conflicts with released conf/train.yaml 5e-4; paper text also
-        conflicts on 196 versus 224 image size. Do not silently choose or label an unverified adaptation
-        exact.
+      optimizer: Paper predictor LR 5e-5 conflicts with released conf/train.yaml 5e-4;
+        paper text also conflicts on 196 versus 224 image size. Do not silently choose
+        or label an unverified adaptation exact.
 papers:
   lewm: https://arxiv.org/html/2603.19312v3
   swm: https://arxiv.org/html/2605.21800v1

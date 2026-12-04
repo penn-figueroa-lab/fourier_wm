@@ -205,6 +205,9 @@ class Recovery(pl.Callback):
         self.previous = {}
         self.rng = None
         self.data_rng = None
+        self.boundary_pause_pending = False
+        self.boundary_finalized = False
+        self.resume_at_epoch_start = False
 
     def setup(self, trainer, module, stage):
         for sig in (signal.SIGUSR1, signal.SIGTERM):
@@ -219,6 +222,21 @@ class Recovery(pl.Callback):
             signal.signal(sig, handler)
 
     def on_save_checkpoint(self, trainer, module, checkpoint):
+        checkpoint["fourier_epoch_boundary_pause_pending"] = self.boundary_pause_pending
+        checkpoint["fourier_next_epoch_cursor"] = self.boundary_finalized
+        if self.boundary_finalized:
+            # A completed epoch must resume at a fresh batch cursor. Lightning
+            # otherwise re-enters its already exhausted last-batch loop.
+            loop = checkpoint["loops"]["fit_loop"]
+            for key, value in loop.items():
+                if key.startswith('epoch_loop.') and isinstance(value, dict):
+                    def reset_current(record):
+                        for name, item in record.items():
+                            if name == 'current' and isinstance(item, dict):
+                                for field in item: item[field] = 0
+                            elif isinstance(item, dict): reset_current(item)
+                        if 'is_last_batch' in record: record['is_last_batch'] = False
+                    reset_current(value)
         generator = getattr(trainer.train_dataloader, "generator", None)
         checkpoint["fourier_data_rng"] = generator.get_state() if generator is not None else None
         checkpoint["fourier_rng"] = {
@@ -229,6 +247,9 @@ class Recovery(pl.Callback):
         }
 
     def on_load_checkpoint(self, trainer, module, checkpoint):
+        if checkpoint.get('fourier_epoch_boundary_pause_pending'):
+            raise ValueError('Epoch-boundary pause did not finish validation/scheduler finalization; diagnose before exact resume')
+        self.resume_at_epoch_start = checkpoint.get("fourier_next_epoch_cursor", False)
         self.rng = checkpoint.get("fourier_rng")
         self.data_rng = checkpoint.get("fourier_data_rng")
         if self.rng is None:
@@ -237,12 +258,22 @@ class Recovery(pl.Callback):
             )
 
     def on_train_start(self, trainer, module):
+        if self.resume_at_epoch_start:
+            # setup_data already restored the prepared next-epoch iterator.
+            # Keep it for this first epoch instead of resetting it a second time.
+            trainer.fit_loop.epoch_loop.restarting = True
+            trainer.fit_loop.epoch_loop.update_restart_stage()
         if self.rng:
             # A resumed Trainer skips sanity validation. Recreate persistent
             # validation workers BEFORE restoring the training RNG, matching
             # the already-initialized workers of uninterrupted execution.
             # The pinned image/column validation transforms are deterministic.
-            for loader in trainer.val_dataloaders or []:
+            loaders = trainer.val_dataloaders
+            if isinstance(loaders, torch.utils.data.DataLoader):
+                loaders = [loaders]
+            elif isinstance(loaders, dict):
+                loaders = loaders.values()
+            for loader in loaders or []:
                 if getattr(loader, "persistent_workers", False) and loader._iterator is None:
                     iter(loader)
         if self.data_rng is not None:
@@ -259,10 +290,30 @@ class Recovery(pl.Callback):
 
     def on_train_batch_end(self, trainer, module, outputs, batch, batch_idx):
         if self.interrupted:
-            trainer.save_checkpoint(self.directory / "resume/last.ckpt")
+            # At the final batch, validation and the epoch scheduler still run.
+            # Retain an immediate crash checkpoint, then finalize before loader teardown.
+            self.boundary_pause_pending = bool(trainer.is_last_batch)
+            filename = "pending-boundary.ckpt" if self.boundary_pause_pending else "last.ckpt"
+            trainer.save_checkpoint(self.directory / "resume" / filename)
             trainer.should_stop = True
+            if not self.boundary_pause_pending:
+                # Lightning otherwise starts a complete validation pass when
+                # should_stop is set mid-epoch. The saved cursor/RNG already
+                # defines exact continuation; validation is due at the actual
+                # epoch boundary, not at an operator-requested pause.
+                trainer.limit_val_batches = 0
             if trainer.is_global_zero:
                 atomic_json(
                     self.directory / "status.json",
                     {"status": "interrupted", "step": trainer.global_step},
                 )
+
+    def on_train_end(self, trainer, module):
+        if self.interrupted and self.boundary_pause_pending:
+            self.boundary_pause_pending = False
+            self.boundary_finalized = True
+            # Match the next epoch's iterator even when limit_train_batches
+            # ended this epoch before the underlying loader was exhausted.
+            iter(trainer.train_dataloader)
+            trainer.save_checkpoint(self.directory / "resume/last.ckpt")
+            (self.directory / "resume/pending-boundary.ckpt").unlink(missing_ok=True)

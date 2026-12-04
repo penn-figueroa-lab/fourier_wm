@@ -61,9 +61,15 @@ def world_model_loss(dynamics, embeddings, controls, regularizer, sigreg_weight=
     return loss, {"forward": forward.detach(), "sigreg": regularization.detach()}
 
 
+
+
 # Project-owned integration glue. The definitions above are the supplied code.
 def swm_forward(self, batch, stage, cfg):
     from .world_model import LEWM_TARGETS
+
+    if cfg.loss.get("dynamics_objective"):
+        from .auxiliary_losses import swm_auxiliary_forward
+        return swm_auxiliary_forward(self, batch, stage, cfg)
 
     if cfg.model._target_ == "fourier.world_model.AdjacentHistoryWorldModel":
         output = self.model.encode(batch)
@@ -151,7 +157,8 @@ def run(cfg):
     from .world_model import LEWM_TARGETS
 
     lewm_mode = cfg.model._target_ in LEWM_TARGETS
-    proprio_mode = cfg.model._target_ == "fourier.world_model.ProprioLeWM"
+    robot_observations = cfg.get('observation_profile') == 'robot_front_wrist_proprio_v1'
+    proprio_mode = cfg.model._target_ == "fourier.world_model.ProprioLeWM" or robot_observations
     clip_value = cfg.trainer.gradient_clip_val if lewm_mode else 1.0
     pl.seed_everything(cfg.seed, workers=True)
     torch.set_float32_matmul_precision("highest")
@@ -173,6 +180,8 @@ def run(cfg):
     mean = actions.mean(axis=0)
     scale = np.maximum(actions.std(axis=0), 1e-8)
     transforms = [get_img_preprocessor("pixels", "pixels", cfg.img_size), action_norm]
+    if robot_observations:
+        transforms.append(get_img_preprocessor('wrist_pixels','wrist_pixels',cfg.img_size))
     if not action_spec:
         transforms.extend(
             column_normalizer(dataset, key, key)
@@ -180,17 +189,16 @@ def run(cfg):
             if key != "action"
             and not key.startswith("pixels")
             and not (proprio_mode and key == "proprio")
+            and not (robot_observations and key == 'wrist_pixels')
         )
     transform = spt.data.transforms.Compose(*transforms)
     dataset.transform = transform
     sampling_generator = torch.Generator().manual_seed(cfg.seed)
     if cfg.validation_dataset:
         val_args = dict(dataset_args)
-        val_dataset = (
-            command_dataset(cfg.validation_dataset, OmegaConf.to_container(action_spec), **val_args)
+        val_dataset = (command_dataset(cfg.validation_dataset, OmegaConf.to_container(action_spec), **val_args)
             if action_spec
-            else load_dataset(cfg.validation_dataset, **val_args)
-        )
+            else load_dataset(cfg.validation_dataset, **val_args))
         val_dataset.transform = transform
         train_dataset = dataset
     else:
@@ -221,6 +229,26 @@ def run(cfg):
     val_cfg = {**loader_cfg, "shuffle": False, "drop_last": not lewm_mode}
     val = torch.utils.data.DataLoader(val_dataset, **val_cfg)
     model = hydra.utils.instantiate(cfg.model)
+    if cfg.get("encoder_gradient_checkpointing", False):
+        # Recompute vision activations while preserving the complete batch for
+        # SIGReg and projector BatchNorm; no microbatch loss approximation.
+        model.encoder.gradient_checkpointing_enable(
+            gradient_checkpointing_kwargs={"use_reentrant": False}
+        )
+    initial = None
+    if cfg.get("init_weights"):
+        from .runtime import file_hash
+        initial = {"path": str(Path(cfg.init_weights).resolve()), "sha256": file_hash(cfg.init_weights),
+                   "optimizer_state_restored": False, "kind": "separately_named_weight_initialized_ablation"}
+        if not resume_from:
+            state = torch.load(cfg.init_weights, map_location="cpu", weights_only=True)
+            for key in ("action_mean", "action_scale", "native_action_mean", "native_action_scale"):
+                if key in model.state_dict():
+                    torch.testing.assert_close(state[key], model.state_dict()[key], rtol=0, atol=0,
+                                               msg="Initialization action normalization differs from this training dataset")
+            model.load_state_dict(state, strict=True)
+        # When continuing this ablation, Trainer restores its complete saved
+        # state. The original initialization is provenance, never reapplied.
     n_batches = len(train)
     limit = cfg.trainer.get("limit_train_batches", 1.0)
     if isinstance(limit, int):
@@ -281,6 +309,12 @@ def run(cfg):
         else "upstream_random_clip_split",
         "train_split": cfg.train_split,
     }
+    if cfg.loss.get("dynamics_objective"):
+        metadata['dynamics_objective'] = OmegaConf.to_container(cfg.loss.dynamics_objective, resolve=True)
+        metadata['dynamics_objective_precision'] = 'FP32 dynamics/loss; original encoder mixed precision'
+        metadata['encoder_gradient_checkpointing'] = bool(cfg.get('encoder_gradient_checkpointing', False))
+    if initial is not None:
+        metadata['weight_initialization'] = initial
     metadata["image_size"] = cfg.img_size
     metadata["prediction_context_frames"] = (
         getattr(model.predictor, "num_frames", 3)
@@ -309,15 +343,17 @@ def run(cfg):
         metadata["dynamics_type"] = getattr(model.predictor, "dynamics_type", "fourier")
         metadata["dynamics_parameters"] = sum(p.numel() for p in model.predictor.parameters())
     if proprio_mode:
-        metadata["observation_keys"] = ["pixels", "proprio"]
+        metadata["observation_keys"] = ["pixels", "wrist_pixels", "proprio"] if robot_observations else ["pixels", "proprio"]
         metadata["proprio_normalization"] = {
             "mean": list(cfg.model.proprio_mean),
             "scale": list(cfg.model.proprio_scale),
             "applied": "inside checkpoint encoder; training artifact only",
         }
         metadata["observation_adapter"] = (
-            "linear proprioception fusion before unchanged LeWM projector"
+            "shared front/wrist encoder plus linear wrist and measured robot-pose fusion" if robot_observations
+            else "linear proprioception fusion before unchanged LeWM projector"
         )
+        if robot_observations:metadata['observation_profile']='robot_front_wrist_proprio_v1'
     normalization = {"mean": mean.tolist(), "scale": scale.tolist()}
     if proprio_mode:
         normalization["proprio"] = metadata["proprio_normalization"]
@@ -398,7 +434,6 @@ def run(cfg):
 
 
 if __name__ == "__main__":
-    from pathlib import Path
     import hydra
     from .runtime import CONFIG_ROOT, swm_root
     import os
