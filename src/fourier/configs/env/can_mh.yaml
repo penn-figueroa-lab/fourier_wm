@@ -1,0 +1,26 @@
+# Explicit new project source; never substitute this for the retired PH pilots.
+environment:
+  name: can_mh
+  id: robomimic/PickPlaceCan-MH-v15
+  family: robotics
+  kwargs: {source_kind: robomimic_v15, task: PickPlaceCan}
+  image_size: 84
+  observation_keys: [pixels, wrist_pixels, proprio]
+  rendering: {camera: agentview, wrist_camera: robot0_eye_in_hand, convention: upright, simulator: robosuite1.5.1-mujoco3.2.3}
+  action:
+    kinds: [delta, delta, delta, delta, delta, delta, command]
+    scale: [0.05, 0.05, 0.05, 0.5, 0.5, 0.5, 1.0]
+    dt: 0.05
+    units: [m/s, m/s, m/s, rad/s, rad/s, rad/s, gripper_command]
+    low: [-1, -1, -1, -1, -1, -1, -1]
+    high: [1, 1, 1, 1, 1, 1, 1]
+  benchmark: project_extension
+  dataset: can_mh_v15
+dataset:
+  environment: can_mh
+  format: robotics
+  source: https://huggingface.co/datasets/robomimic/robomimic_datasets/resolve/74fa018461f479cd9fd15b924a16103012096203/v1.5/can/mh/demo_v15.hdf5
+  revision: 74fa018461f479cd9fd15b924a16103012096203
+  sha256: 6f5a0e96fc375468ae19ccac86a6dee3b4d3862ef0fe37ca2d02e93d9046fe6b
+  checksum_authority: pinned Hugging Face source acquisition
+  collection_policy: official300 MH demos; train270, alternate held-out15 validation/15 test

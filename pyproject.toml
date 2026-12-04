@@ -36,9 +36,12 @@ dependencies = [
 
 [project.scripts]
 fourier-wm = "fourier.cli:main"
+fourier-catalog = "fourier.workspace.catalog:main"
+fourier-artifacts = "fourier.workspace.artifacts:main"
 
 [project.optional-dependencies]
 planning = ["jax[cpu]>=0.4.35"]
+planning-cuda = ["jax[cuda12]==0.7.1"]
 test = ["pytest"]
 
 [[tool.uv.index]]
@@ -52,10 +55,13 @@ torchvision = { index = "pytorch-cu128" }
 stable-worldmodel = { path = "stable-worldmodel", editable = true }
 
 [tool.setuptools.package-data]
-fourier = ["configs/**/*.yaml", "assets/*.xml", "assets/*.txt", "upstream_files.json"]
+fourier = ["configs/**/*.yaml", "assets/*.xml", "assets/*.txt", "assets/*.json", "upstream_files.json"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
 
 [tool.ruff]
 line-length = 100
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]

@@ -12,7 +12,7 @@ from .runtime import atomic_json, fingerprint, tree_hash, file_hash, load_catalo
 def dataset_catalog():
     from omegaconf import OmegaConf
 
-    return OmegaConf.to_container(load_catalog().datasets)
+    return OmegaConf.to_container(load_catalog().datasets, resolve=True)
 
 
 def require_paper_dataset(manifest, environment):
@@ -59,6 +59,8 @@ def environment_identity(environment):
     identity = {k: environment[k] for k in ("id", "family", "kwargs", "image_size", "action")}
     if "rendering" in environment:
         identity["rendering"] = environment["rendering"]
+    if environment.get("gripper_interface") is not None:
+        identity["gripper_interface"] = environment["gripper_interface"]
     return identity
 
 
@@ -73,6 +75,7 @@ def prepare_manifest(
     expected_sha256=None,
     catalog=None,
     archive=None,
+    origin=None,
 ):
     import stable_worldmodel as swm
 
@@ -87,7 +90,7 @@ def prepare_manifest(
     adapter = ActionAdapter(environment["action"])
     raw = ds.get_col_data("action")
     q = ds.get_col_data(adapter.spec.position_key) if adapter.state_dependent else None
-    converted = adapter.to_model(raw, q)
+    converted = (adapter.to_model(raw, q))
     terminals = np.asarray(ds.offsets) + np.asarray(ds.lengths) - 1
     valid = np.isfinite(converted).all(-1)
     invalid = np.flatnonzero(~valid)
@@ -116,6 +119,17 @@ def prepare_manifest(
             split, entry.get("approved_unpacked_sha256", [])
         )
         verified = checksum in approved
+        if entry.get("format") == "lance":
+            verified = bool(
+                origin
+                and origin["sha256"] == entry["tree_sha256"]
+                and tree_hash(origin["path"]) == origin["sha256"]
+                and origin["excluded_columns"] == entry["excluded_columns"]
+            )
+            if not verified or len(ds.lengths) != len(origin["episode_indices"]):
+                raise ValueError(
+                    "Lance view requires its verified immutable source and episode selection"
+                )
         if not verified and archive:
             if file_hash(archive) != entry["archive_sha256"]:
                 raise ValueError("Compressed source differs from the author release checksum")
@@ -124,8 +138,10 @@ def prepare_manifest(
             raise ValueError(
                 "Unverified paper data: provide --archive for the pinned author archive; official OGBench NPZ/custom collections cannot substitute for LeWM data"
             )
-        expected_episodes = entry.get("split_episodes", {}).get(split, entry["released_episodes"])
-        if len(ds.lengths) != expected_episodes or (
+        expected_episodes = entry.get("split_episodes", {}).get(
+            split, entry.get("released_episodes")
+        )
+        if (expected_episodes is not None and len(ds.lengths) != expected_episodes) or (
             "released_frames" in entry and sum(ds.lengths) != entry["released_frames"]
         ):
             raise ValueError("Dataset episode/frame counts differ from the pinned release")
@@ -135,7 +151,11 @@ def prepare_manifest(
             np.asarray(ds.lengths) == entry["released_episode_length"]
         ):
             raise ValueError("Dataset episode lengths differ from the inspected release")
-        proof = {"id": catalog, "verified": True, "archive_sha256": entry["archive_sha256"]}
+        proof = {"id": catalog, "verified": True}
+        if "archive_sha256" in entry:
+            proof["archive_sha256"] = entry["archive_sha256"]
+        elif origin:
+            proof["source_tree_sha256"] = origin["sha256"]
         collection = {
             "kind": "author_release",
             "policy": entry["collection_policy"],
@@ -166,7 +186,7 @@ def prepare_manifest(
             "outside_declared_space": int(outside.sum()),
             "training_actions_clipped": False,
         },
-        "conversion": "lazy_dense_before_subsampling",
+        "conversion": ("lazy_dense_before_subsampling"),
         "native_data_modified": False,
         "catalog": proof,
         "collection_settings": collection,
@@ -182,6 +202,12 @@ def prepare_manifest(
         },
         "split_policy": "artifact split; baseline training uses the source random clip split unless external validation is supplied",
     }
+    if origin:
+        result["origin"] = origin
+        result["split_policy"] = origin.get(
+            "split_policy",
+            "fixed disjoint episode holdout: 90% train, 5% validation, 5% test; no image/action rewrite",
+        )
     result["identity"] = fingerprint({k: v for k, v in result.items() if k != "path"})
     output = Path(output)
     if output.exists():
@@ -201,8 +227,23 @@ def read_manifest(path, *, verify=True):
     if fingerprint(identity_fields) != identity:
         raise ValueError("Dataset manifest was modified")
     value["identity"] = identity
+    if not Path(value["path"]).is_absolute():
+        value["path"] = str((Path(path).resolve().parent / value["path"]).resolve())
     if verify and tree_hash(value["path"]) != value["sha256"]:
         raise ValueError("Dataset content differs from the verified manifest")
+    if verify and value.get("origin"):
+        origin = value["origin"]
+        source = Path(origin["path"])
+        if not source.is_absolute():
+            source = Path(path).resolve().parent / source
+        if tree_hash(source) != origin["sha256"]:
+            raise ValueError("Dataset source content differs from its pinned release")
+    if verify:
+        for dependency in value.get('origin',{}).get('dependencies',[]):
+            target=Path(dependency['path'])
+            if not target.is_absolute():target=Path(path).resolve().parent/target
+            if tree_hash(target)!=dependency['sha256']:
+                raise ValueError('Composite dataset dependency differs from its pinned content: '+str(target))
     return value
 
 
@@ -244,45 +285,57 @@ class DenseCommandDataset:
         return len(self.clip_indices)
 
     def __getitem__(self, idx):
-        import torch
-        from .loading import SelectedFrameDataset
+        return self.__getitems__([idx])[0]
 
-        ep, start = self.clip_indices[idx]
-        begin = max(0, start - self.history_frames + 1)
+    def __getitems__(self, indices):
+        import torch
+        from .loading import SelectedFrameDataset, SelectedLanceDataset
+
+        requests, metadata = [], []
         endpoints = torch.arange(self.num_steps) * self.frameskip
         offsets = endpoints
+        history_indices = endpoint_indices = None
         if self.history_frames > 1:
-            # Encode only frames needed by teacher-forced source histories and
-            # sparse targets. Clip indexing and endpoint offsets stay upstream's.
             sources = endpoints[:-1, None] - torch.arange(self.history_frames)
             offsets = torch.unique(torch.cat((sources.flatten(), endpoints)), sorted=True)
             history_indices = torch.searchsorted(offsets, sources)
             endpoint_indices = torch.searchsorted(offsets, endpoints)
-        pixel_indices = (start + offsets).clamp_min(0)
-        if isinstance(self.raw, SelectedFrameDataset):
-            values = self.raw._load_slice(
-                ep, begin, start + self.span, pixel_indices=pixel_indices.tolist()
-            )
-            pixels = values.pop("pixels")
-        else:
-            values = self.raw._load_slice(ep, begin, start + self.span)
-            pixels = values.pop("pixels")[pixel_indices - begin]
-        q = values.get(self.adapter.spec.position_key)
-        values["action"] = self.adapter.to_model(values["action"], q)
-        values = {k: v if isinstance(v, str) else v[start - begin :] for k, v in values.items()}
-        if not torch.isfinite(values["action"][: self.span - self.frameskip]).all():
-            raise ValueError("Nonfinite supervised primitive commands")
-        values = {
-            k: v if k == "action" or isinstance(v, str) else v[:: self.frameskip]
-            for k, v in values.items()
-        }
-        values["pixels"] = pixels
-        if self.history_frames > 1:
-            values.update(history_indices=history_indices, endpoint_indices=endpoint_indices)
-        if self.transform:
-            values = self.transform(values)
-        values["action"] = values["action"].reshape(self.num_steps, -1)
-        return values
+        for idx in indices:
+            ep, start = self.clip_indices[idx]
+            begin = max(0, start - self.history_frames + 1)
+            pixels = (start + offsets).clamp_min(0)
+            requests.append((ep, begin, start + self.span, pixels.tolist()))
+            metadata.append((start, begin, pixels))
+        batches = (self.raw._load_slices(requests) if isinstance(self.raw, SelectedLanceDataset)
+                   else [None] * len(requests))
+        results = []
+        for request, (start, begin, pixel_indices), values in zip(requests, metadata, batches):
+            ep, _, end, _ = request
+            if values is not None:
+                pixels = values.pop("pixels")
+            elif isinstance(self.raw, SelectedFrameDataset):
+                values = self.raw._load_slice(ep, begin, end, pixel_indices=pixel_indices.tolist())
+                pixels = values.pop("pixels")
+            else:
+                values = self.raw._load_slice(ep, begin, end)
+                pixels = values.pop("pixels")[pixel_indices - begin]
+            q = values.get(self.adapter.spec.position_key)
+            values["action"] = self.adapter.to_model(values["action"], q)
+            values = {k: v if isinstance(v, str) else v[start - begin :] for k, v in values.items()}
+            if not torch.isfinite(values["action"][: self.span - self.frameskip]).all():
+                raise ValueError("Nonfinite supervised primitive commands")
+            values = {
+                k: v if k == "action" or isinstance(v, str) else v[:: self.frameskip]
+                for k, v in values.items()
+            }
+            values["pixels"] = pixels
+            if history_indices is not None:
+                values.update(history_indices=history_indices, endpoint_indices=endpoint_indices)
+            if self.transform:
+                values = self.transform(values)
+            values["action"] = values["action"].reshape(self.num_steps, -1)
+            results.append(values)
+        return results
 
     def get_col_data(self, col):
         values = self.raw.get_col_data(col)

@@ -1,9 +1,14 @@
 model_family: fourier
 dynamics_type: fourier
+macro_input_coordinates: native
+# Optional project ablation; null preserves adjacent one-push supervision.
+macro_rollout_horizons: null
+macro_rollout_clip_steps: null
 benchmark: null
 seed: 42
 run_name: null
 checkpoint: null
+init_weights: null
 tasks: null
 resume_from: null
 history_len: null

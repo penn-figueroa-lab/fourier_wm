@@ -15,13 +15,24 @@ def row_value(row, key):
     raise KeyError(f"Dataset needs reset column {key!r}; refusing an approximate reset")
 
 
+def button_state(row, index):
+    value = row_value(row, f"privileged/button_{index}_state").item()
+    if value not in (0, 1):
+        raise ValueError("Scene button states must be binary")
+    return int(value)  # Author Lance release stores these discrete indices as float32.
+
+
 def make_env(spec, budget):
+    if spec["family"] == "robotics":
+        from .robotics_env import make_env as robotics_env
+
+        return robotics_env(spec, budget)
     if spec["family"] == "d4rl_maze":
         from .legacy_maze import make_env as legacy_env
 
         return legacy_env(budget)
     import gymnasium as gym
-    import stable_worldmodel  # registers upstream environments
+    import stable_worldmodel  # noqa: F401 -- registers upstream environments
 
     env = gym.make(
         spec["id"], render_mode="rgb_array", max_episode_steps=budget, **spec.get("kwargs", {})
@@ -45,7 +56,13 @@ def validate_action_semantics(env, spec):
         env.action_space.high, action.high
     ):
         raise ValueError("Environment native action bounds differ from configuration")
-    if family == "pusht":
+    if family == "robotics":
+        from .robotics import validate_controller
+
+        if base.report is None:
+            raise ValueError("Restore a recorded robotics task before checking its controller")
+        validate_controller(base.report["native_metadata"], spec)
+    elif family == "pusht":
         if (
             not base.relative
             or not np.allclose(action.scale, base.action_scale)
@@ -82,6 +99,12 @@ def validate_action_semantics(env, spec):
             -np.asarray(action.scale), base.action_low
         ):
             raise ValueError("OGBench command channel scales mismatch")
+        if family == "scene" and (
+            not np.isclose(action.dt, base._control_timestep) or base._mode != "task"
+        ):
+            raise ValueError(
+                "Scene requires the configured control interval and all-object task success"
+            )
     elif family in {"tworoom", "simple_pointmaze"}:
         speed = np.asarray(base.variation_space["agent"]["speed"].value).item()
         if not np.allclose(action.scale, speed):
@@ -102,8 +125,17 @@ def validate_action_semantics(env, spec):
 def restore(env, spec, start, goal, seed):
     """Restore physical state and goal without taking an unrecorded action."""
     family, base = spec["family"], env.unwrapped
+    if family == "cube":
+        # The pinned SWM CubeEnv.reset accepts seed but does not forward it to
+        # ManipSpaceEnv.reset. Seed Gym's native RNG explicitly before that
+        # call; state/goal restoration and the pinned upstream source stay intact.
+        import gymnasium as gym
+
+        gym.Env.reset(base, seed=int(seed))
     env.reset(seed=int(seed), options={"variation": []})
-    if family == "pusht":
+    if family == "robotics":
+        base.set_task(start)
+    elif family == "pusht":
         base._set_state(row_value(start, "state"))
         base._set_goal_state(row_value(goal, "state"))
     elif family == "tworoom":
@@ -121,10 +153,7 @@ def restore(env, spec, start, goal, seed):
         base.set_goal_state(row_value(goal, "state"))
     elif family in {"cube", "scene"}:
         buttons = (
-            {
-                f"button_state_{i}": row_value(start, f"privileged/button_{i}_state").item()
-                for i in range(base._num_buttons)
-            }
+            {f"button_state_{i}": button_state(start, i) for i in range(base._num_buttons)}
             if family == "scene"
             else {}
         )
@@ -138,10 +167,8 @@ def restore(env, spec, start, goal, seed):
             )
         if family == "scene":
             for i in range(base._num_buttons):
-                base._cur_button_states[i] = row_value(start, f"privileged/button_{i}_state").item()
-                base.set_target_button_state(
-                    i, row_value(goal, f"privileged/button_{i}_state").item()
-                )
+                base._cur_button_states[i] = button_state(start, i)
+                base.set_target_button_state(i, button_state(goal, i))
             base._prev_button_states = base._cur_button_states.copy()
             base.set_target_drawer_pos(row_value(goal, "privileged/drawer_pos").item())
             base.set_target_window_pos(row_value(goal, "privileged/window_pos").item())
@@ -161,6 +188,10 @@ def restore(env, spec, start, goal, seed):
 
 def state_info(env, family):
     base = env.unwrapped
+    if family == "robotics":
+        # Only the explicitly declared wrist RGB and measured robot pose. XML,
+        # object poses, contacts and simulator reset state never reach a policy.
+        return base.policy_observations()
     if family == "pusht":
         state = np.asarray(base._get_obs())
         return {"state": state, "proprio": np.concatenate((state[:2], state[-2:]))}
@@ -208,6 +239,8 @@ def state_info(env, family):
 
 def success(env, family):
     base = env.unwrapped
+    if family == "robotics":
+        return bool(base.report["success"])
     if family == "pusht":
         return bool(base.eval_state(base.goal_state, base._get_obs())[0])
     if family == "tworoom":

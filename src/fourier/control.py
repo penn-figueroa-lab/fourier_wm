@@ -3,6 +3,7 @@
 from collections import deque
 from copy import copy
 from dataclasses import replace
+import hashlib
 import time
 
 import numpy as np
@@ -17,15 +18,32 @@ def dynamics_of(model):
     return dynamics
 
 
+def control_state(model, embeddings):
+    predictor=model.predictor
+    if hasattr(predictor,'context_state'):
+        if getattr(predictor,'history_stride_physical_steps',None)!=1:
+            raise ValueError('Primitive feedback requires validated adjacent history dynamics')
+        return predictor.context_state(embeddings)[0]
+    return embeddings[0,-1]
+
+
 @torch.no_grad()
-def feedback_plan(dynamics, initial, actions, q=1.0, r=1.0, terminal=1.0):
+def feedback_plan(dynamics, initial, actions, q=1.0, r=1.0, terminal=1.0, *, free_inputs=None):
     """Exact local Jacobians and finite-horizon Riccati recursion in latent space."""
     if min(q, r, terminal) <= 0:
         raise ValueError("TV-LQR weights must be positive")
     states = torch.cat((initial[None], dynamics.rollout(initial, actions)), 0)
     # Batched Jacobians avoid a backward call for every physical step.
-    jac = torch.func.vmap(torch.func.jacrev(dynamics, argnums=(0, 1)))
-    aa, bb = jac(states[:-1], actions)
+    if hasattr(dynamics, "local_jacobians"):
+        aa, bb = dynamics.local_jacobians(states[:-1], actions)
+    else:
+        jac = torch.func.vmap(torch.func.jacrev(dynamics, argnums=(0, 1)))
+        aa, bb = jac(states[:-1], actions)
+    if free_inputs is not None:
+        # Equality-constrained inputs have zero perturbation. Eliminating their
+        # B columns gives the reduced-input Riccati solution without allowing
+        # an unavailable actuator to influence any feedback gain.
+        bb = bb * torch.as_tensor(free_inputs, device=bb.device, dtype=bb.dtype)
     p = torch.eye(initial.numel(), device=initial.device, dtype=initial.dtype) * terminal
     eye_z = torch.eye(initial.numel(), device=initial.device, dtype=initial.dtype)
     eye_u = torch.eye(actions.shape[-1], device=initial.device, dtype=initial.dtype)
@@ -59,6 +77,7 @@ class PrimitiveMPCPolicy(BasePolicy):
         feedback_r=1.0,
         clip_actions=True,
         horizon_schedule="fixed",
+        plan_once=False,
     ):
         super().__init__()
         self.solver, self.cfg = solver, config
@@ -74,6 +93,7 @@ class PrimitiveMPCPolicy(BasePolicy):
                 "Deadline replanning requires complete action blocks; use five-step replanning and per-observation TV-LQR, or a fixed horizon for single-step replanning"
             )
         self.horizon_schedule = horizon_schedule
+        self.plan_once = bool(plan_once)
         self.replan_horizons = []
         if not 1 <= self.replan_steps <= config.horizon * config.action_block:
             raise ValueError("Replan interval must be within the primitive planning horizon")
@@ -81,9 +101,24 @@ class PrimitiveMPCPolicy(BasePolicy):
             "plan_seconds": [],
             "compilation_seconds": [],
             "feedback_seconds": [],
+            "encoding_seconds": [],
+            "gain_seconds": [],
             "action_seconds": [],
         }
+        self.timing_schema = "disjoint_solver_gain_v2"
         self.clipped_actions = 0
+        self.plan_calls = 0
+        self.initial_plan_hashes = []
+
+    def seed_episode(self, seed):
+        """Optional project protocol: match a task's initial starts across ablations."""
+        for solver in self._horizon_solvers.values():
+            if hasattr(solver, "seed"):
+                solver.seed = int(seed)
+            if hasattr(solver, "rng"):
+                solver.rng = np.random.default_rng(seed)
+            if hasattr(solver, "torch_gen"):
+                solver.torch_gen.manual_seed(seed)
 
     def set_env(self, env):
         self.env = env
@@ -96,6 +131,9 @@ class PrimitiveMPCPolicy(BasePolicy):
         self._next_cache_id = getattr(self, "_next_cache_id", 0) + env.num_envs
         self.cache_ids = np.arange(self._next_cache_id, self._next_cache_id + env.num_envs)
         self.observation_steps = np.zeros(env.num_envs, dtype=int)
+        # Recorded prefixes populate causal history but consume none of the
+        # subsequent policy-control budget.
+        self.control_steps = np.zeros(env.num_envs, dtype=int)
         predictor = getattr(self.solver.cost.model, "predictor", None)
         self.history_stride = getattr(
             predictor, "history_stride_physical_steps", self.cfg.action_block
@@ -111,6 +149,7 @@ class PrimitiveMPCPolicy(BasePolicy):
         self._next_cache_id = max(self._next_cache_id, int(self.cache_ids.max())) + 1
         self.cache_ids[i] = self._next_cache_id
         self.observation_steps[i] = 0
+        self.control_steps[i] = 0
         self.observations[i].clear()
         self.commands[i].clear()
         self.plans[i] = self.feedback_data[i] = None
@@ -165,11 +204,26 @@ class PrimitiveMPCPolicy(BasePolicy):
                 {k: v[i : i + 1].clone() for k, v in prepared.items() if k in history_keys}
             )
             local = self._info(i, prepared)
+            # Feedback uses the current embedding once per observation; the
+            # Fourier solver can reuse it at replanning boundaries as well.
+            z = None
+            if self.feedback:
+                encoded_at = time.perf_counter()
+                with torch.no_grad():
+                    encoded = model.encode({k: v.to(device) for k, v in local.items()
+                                            if torch.is_tensor(v)})
+                    local["emb"] = encoded["emb"]
+                    z = control_state(model,encoded["emb"])
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                self.timings["encoding_seconds"].append(time.perf_counter() - encoded_at)
             pos = self.positions[i]
-            if self.plans[i] is None or pos >= self.replan_steps:
+            if self.plan_once and self.plans[i] is not None and pos >= len(self.plans[i]):
+                raise ValueError("Single-plan evaluation exhausted its nominal horizon; increase horizon to cover budget")
+            if self.plans[i] is None or (not self.plan_once and pos >= self.replan_steps):
                 horizon = self.cfg.horizon
                 if self.horizon_schedule == "deadline":
-                    horizon -= (self.observation_steps[i] // self.cfg.action_block) % horizon
+                    horizon -= (self.control_steps[i] // self.cfg.action_block) % horizon
                 horizon = int(horizon)
                 if horizon not in self._horizon_solvers:
                     # Reuse the model with independent seeded streams and
@@ -207,6 +261,7 @@ class PrimitiveMPCPolicy(BasePolicy):
                 t = time.perf_counter()
                 compiled_before = getattr(solver, "compilation_seconds", 0.0)
                 output = solver(local, init_action=warm)
+                self.plan_calls += 1
                 self.replan_horizons.append(horizon * self.cfg.action_block)
                 plan = (
                     output["actions"]
@@ -217,30 +272,39 @@ class PrimitiveMPCPolicy(BasePolicy):
                 )
                 if not np.isfinite(plan).all():
                     raise ValueError("Planner returned nonfinite commands")
+                if self.plans[i] is None:
+                    self.initial_plan_hashes.append(hashlib.sha256(plan.tobytes()).hexdigest())
                 self.plans[i], self.positions[i], pos = plan, 0, 0
+                if device.type == "cuda":
+                    torch.cuda.synchronize(device)
+                solver_compiled = getattr(solver, "compilation_seconds", 0.0)
+                self.timings["plan_seconds"].append(
+                    time.perf_counter() - t - (solver_compiled - compiled_before)
+                )
                 if self.feedback:
-                    current = {k: v.to(device) for k, v in local.items() if torch.is_tensor(v)}
-                    with torch.no_grad():
-                        z = model.encode(current)["emb"][0, -1]
-                    self.feedback_data[i] = feedback_plan(
+                    gain_at = time.perf_counter()
+                    tracker=getattr(solver,'feedback_plan',feedback_plan)
+                    tracking_options = {}
+                    if hasattr(solver, 'lower') and bool((solver.lower == solver.upper).any()):
+                        tracking_options['free_inputs'] = solver.lower < solver.upper
+                    self.feedback_data[i] = tracker(
                         dynamics_of(model),
                         z,
                         torch.tensor(plan, device=device),
                         self.feedback_q,
                         self.feedback_r,
+                        **tracking_options,
                     )
-                if device.type == "cuda":
-                    torch.cuda.synchronize(device)
+                    if device.type == "cuda":
+                        torch.cuda.synchronize(device)
+                    gain_compiled = getattr(solver, "compilation_seconds", 0.0) - solver_compiled
+                    self.timings["gain_seconds"].append(time.perf_counter() - gain_at - gain_compiled)
                 compiled = getattr(solver, "compilation_seconds", 0.0) - compiled_before
                 self.timings["compilation_seconds"].append(compiled)
-                self.timings["plan_seconds"].append(time.perf_counter() - t - compiled)
             command = self.plans[i][pos].copy()
             if self.feedback:
                 t = time.perf_counter()
                 with torch.no_grad():
-                    z = model.encode(
-                        {k: v.to(device) for k, v in local.items() if torch.is_tensor(v)}
-                    )["emb"][0, -1]
                     states, gains = self.feedback_data[i]
                     command -= (gains[pos] @ (z - states[pos])).cpu().numpy()
                 self.timings["feedback_seconds"].append(time.perf_counter() - t)
@@ -260,5 +324,6 @@ class PrimitiveMPCPolicy(BasePolicy):
             result[i] = clipped
             self.positions[i] += 1
             self.observation_steps[i] += 1
+            self.control_steps[i] += 1
         self.timings["action_seconds"].append(time.perf_counter() - started)
         return result

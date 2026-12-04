@@ -1,0 +1,39 @@
+name: Portable checks
+
+on:
+  pull_request:
+  push:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  cpu-contracts:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CUDA_VISIBLE_DEVICES: ""
+      JAX_PLATFORMS: cpu
+      MUJOCO_GL: egl
+      OMP_NUM_THREADS: "1"
+      OPENBLAS_NUM_THREADS: "1"
+      MKL_NUM_THREADS: "1"
+      HF_HUB_OFFLINE: "1"
+      TRANSFORMERS_OFFLINE: "1"
+      WANDB_MODE: offline
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v6
+        with:
+          python-version: "3.11"
+          enable-cache: true
+      - name: Verify dependency lock
+        run: uv lock --check
+      - name: Install the declared environment
+        run: uv sync --frozen --extra planning --extra test
+      - name: Verify pinned source and CPU runtime
+        run: uv run --frozen --extra planning --extra test fourier-wm doctor
+      - name: Check portable numerical and protocol contracts
+        run: >-
+          uv run --frozen --extra planning --extra test python -m pytest -q

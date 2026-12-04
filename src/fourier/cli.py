@@ -8,15 +8,25 @@ from importlib.metadata import entry_points
 
 
 def main(argv=None):
+    import sys
+    argv=list(sys.argv[1:] if argv is None else argv)
+    if argv and argv[0]=='campaign':
+        from .campaign import main as campaign_main
+        return campaign_main(argv[1:])
     parser = argparse.ArgumentParser(prog="fourier-wm")
     parser.add_argument(
-        "command", choices=["prepare-data", "train", "eval", "submit", "doctor", "summarize"]
+        "command", choices=["prepare-data", "train", "eval", "campaign", "submit", "doctor", "summarize"]
     )
     parser.add_argument("--config", help="Previously resolved experiment YAML")
     parser.add_argument(
         "--export-config", help="Save the resolved common experiment config and exit"
     )
     parser.add_argument("--environment", help="Environment and matching dataset preset")
+    parser.add_argument(
+        "--model",
+        choices=["lewm", "dinowm", "linear", "bilinear", "fourier", "fourier_bilinear"],
+        help="Model variant; structured variants share Fourier's encoder and training pipeline",
+    )
     parser.add_argument("--source")
     parser.add_argument("--output")
     parser.add_argument("--source-url")
@@ -35,7 +45,7 @@ def main(argv=None):
     parser.add_argument(
         "--resume-data",
         action="store_true",
-        help="Resume an interrupted official PointMaze image export",
+        help="Resume an interrupted dataset conversion at its last complete episode",
     )
     parser.add_argument("--execute", action="store_true", help="Submit a generated Slurm script")
     parser.add_argument(
@@ -72,6 +82,16 @@ def main(argv=None):
                 *overrides,
             ]
         cfg = compose(overrides=overrides)
+    if args.model:
+        family = args.model if args.model in {"lewm", "dinowm"} else "fourier"
+        variant = args.model if family == "fourier" else "fourier"
+        for key, expected in (("model_family", family), ("dynamics_type", variant)):
+            if any(
+                item.split("=", 1)[0] == key and item.split("=", 1)[1] != expected
+                for item in overrides
+            ):
+                parser.error(f"--model conflicts with {key}")
+            cfg[key] = expected
     cfg.training_overrides = [*cfg.training_overrides, *args.train_option]
     if args.command == "prepare-data":
         for key in (
@@ -134,6 +154,21 @@ def main(argv=None):
         if args.download:
             if not args.output:
                 parser.error("--download requires an output directory via --output")
+            if cfg.environment.family == "robotics":
+                from .robotics import download_release
+
+                print(
+                    json.dumps(
+                        download_release(
+                            OmegaConf.to_container(cfg.environment, resolve=True),
+                            args.output,
+                            resume=args.resume_data,
+                            limit=args.episodes,
+                        ),
+                        indent=2,
+                    )
+                )
+                return
             from .download import prepare_download
 
             print(
@@ -153,6 +188,29 @@ def main(argv=None):
         if not args.source or not args.output:
             parser.error("prepare-data requires --source and --output")
         env = OmegaConf.to_container(cfg.environment, resolve=True)
+        if env["family"] == "robotics":
+            if args.collect or args.archive:
+                parser.error(
+                    "Robotics import uses a pinned native HDF5 release; no collection/archive substitution"
+                )
+            from .robotics import prepare_release
+
+            print(
+                json.dumps(
+                    prepare_release(
+                        args.source,
+                        args.output,
+                        env,
+                        source_url=args.source_url,
+                        revision=args.revision,
+                        expected_sha256=args.expected_sha256,
+                        resume=args.resume_data,
+                        limit=args.episodes,
+                    ),
+                    indent=2,
+                )
+            )
+            return
         if args.catalog == "ogbench_pointmaze_navigate":
             if env["name"] != "pointmaze" or args.collect:
                 parser.error(

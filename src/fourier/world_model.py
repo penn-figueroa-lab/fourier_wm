@@ -8,6 +8,8 @@ LEWM_TARGETS = {
     "stable_worldmodel.wm.lewm.LeWM",
     "fourier.world_model.ProprioLeWM",
     "fourier.world_model.AdjacentHistoryWorldModel",
+    "fourier.robot_observations.RobotLeWM",
+    "fourier.robot_observations.RobotFourier",
 }
 
 
@@ -108,7 +110,7 @@ class FourierWorldModel(LeWM):
         return self.predictor.rollout(emb, controls)[..., -1, :]
 
 
-from .predictor import FourierDynamics, LinearDynamics, BilinearDynamics
+from .predictor import FourierDynamics, FourierBilinearDynamics, LinearDynamics, BilinearDynamics
 
 
 class FourierPredictor(nn.Module):
@@ -132,10 +134,11 @@ class FourierPredictor(nn.Module):
         self.num_frames = int(num_frames)
         self.action_block = int(action_block)
         self.macro_action_dim = int(action_dim)
-        if dynamics_type not in {"fourier", "linear", "bilinear"}:
-            raise ValueError("Choose fourier, linear or bilinear dynamics")
+        if dynamics_type not in {"fourier", "fourier_bilinear", "linear", "bilinear"}:
+            raise ValueError("Choose fourier, fourier_bilinear, linear or bilinear dynamics")
         self.dynamics_type = dynamics_type
-        reference = FourierDynamics(
+        cls = FourierBilinearDynamics if dynamics_type == "fourier_bilinear" else FourierDynamics
+        reference = cls(
             latent_dim=input_dim,
             action_dim=action_dim // action_block,
             num_frequencies=num_frequencies,
@@ -143,7 +146,7 @@ class FourierPredictor(nn.Module):
             init_scale=init_scale,
             learnable_frequencies=learnable_frequencies,
         )
-        if dynamics_type == "fourier":
+        if dynamics_type in {"fourier", "fourier_bilinear"}:
             self.dynamics = reference
         else:
             # Preserve the original Fourier RNG stream for the encoder/projector

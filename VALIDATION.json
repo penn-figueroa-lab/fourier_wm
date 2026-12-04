@@ -1,116 +1,105 @@
 {
-  "schema_version": 1,
-  "date": "2026-11-11",
+  "schema_version": 3,
+  "date": "2026-12-04",
+  "checked_utc": "2026-12-04T21:58:02.781888+00:00",
+  "scope": "Reviewed public working-tree portability and complete CPU regression suite. This is not a fresh reproduction of benchmark tables or full GPU qualification.",
   "release_ready": false,
-  "source_code_sha256": "21dd1a33c7d143a3fa69122bc4d173e2369176322f63c31164bc8b6c1c4fb6a8",
   "upstream": {
     "ok": true,
+    "revision": "21446f1ede6d5284e981bd7b47f432b994e6d812",
     "expected_tree": "b4ea0f6e08ddd22c2fc74344de2f5577b9f563ed",
-    "manifest_tree": "b4ea0f6e08ddd22c2fc74344de2f5577b9f563ed",
-    "changed": [],
-    "checked_files": 357
+    "checked_files": 357,
+    "changed": []
   },
-  "validation": {
-    "package": "fourier-wm-validation",
-    "version": "0.9.3",
-    "revision": "2da2fb452677e4458dc9dec1f68df4fcd2d83367",
-    "wheel": "fourier_wm_validation-0.9.3-py3-none-any.whl",
-    "wheel_sha256": "f5531fcf76ce41cace0ed4bf9e9ed20bcb69c9f8ac2fe234b8d3f081805b6ed1",
-    "final_suite": {
-      "passed": 164,
+  "checks": {
+    "dependency_lock": {
+      "command": "uv lock --check",
+      "passed": true,
+      "resolved_packages": 178
+    },
+    "diff_whitespace": {
+      "command": "git diff --check",
+      "passed": true
+    },
+    "test_discovery": {
+      "command": "python -m pytest --collect-only -q",
+      "collected": 388,
+      "collection_errors": 0
+    },
+    "targeted_cpu_regressions": {
+      "command": "python -m pytest -q tests/test_auxiliary_losses.py tests/test_auxiliary_training.py tests/test_box_qp.py tests/test_gauss_newton.py tests/test_ilqr.py tests/test_regularized_gn.py tests/test_trajectory_metrics.py tests/test_workspace_artifacts.py",
+      "passed": 93,
       "failed": 0,
-      "seconds": 140.4
+      "seconds": 19.16,
+      "coverage": [
+        "Matryoshka and action-mask loss values and derivatives",
+        "Exact auxiliary-objective checkpoint continuation",
+        "Box-QP feasibility and independent optimality references",
+        "Gauss-Newton and iLQR derivative/control contracts",
+        "Regularized GN numerical checks",
+        "Trajectory metric reconstruction",
+        "Artifact registration, provenance, verified replication and cache guards"
+      ]
+    },
+    "public_source_screening": {
+      "paths_scanned": 500,
+      "credential_pattern_findings": 0,
+      "personal_account_or_cluster_path_findings": 0,
+      "note": "Pattern screening is not a guarantee that every possible secret is recognizable."
+    },
+    "full_cpu_regressions": {
+      "command": "python -m pytest -q -ra",
+      "passed": 387,
+      "failed": 0,
+      "skipped": 1,
+      "skip_reason": "CUDA-only numerical test intentionally skipped with GPUs hidden",
+      "warnings": 223,
+      "seconds": 201.45,
+      "log_sha256": "289472c4cbf815606ef3cbe6eff5f85673e1f16a8134bd614be0b32c0e50bc53"
+    },
+    "python_syntax": {
+      "parsed_modules": 94,
+      "syntax_errors": 0
+    },
+    "installer_syntax": {
+      "command": "bash -n scripts/install-robotics.sh",
+      "passed": true
+    },
+    "ci_template": {
+      "path": "docs/ci/portable-checks.yml",
+      "enabled": false,
+      "reason": "Repository OAuth authorization lacks the separate workflow permission"
     }
   },
-  "configuration": {
-    "canonical_location": "src/fourier/configs",
-    "environment_files": 11,
-    "project_docs_consolidated_into_readme": true,
-    "root_config_alias_removed": true,
-    "resolved_configurations_compared": 66,
-    "resolved_configuration_differences": 0,
-    "scope": "Layout reorganization compared across 11 environments, three model families and default/closed-loop protocols; resolved settings unchanged."
+  "test_environment": {
+    "python": "3.11",
+    "torch": "2.11.0+cu128",
+    "CUDA_VISIBLE_DEVICES": "",
+    "JAX_PLATFORMS": "cpu",
+    "OMP_NUM_THREADS": "1",
+    "OPENBLAS_NUM_THREADS": "1",
+    "MKL_NUM_THREADS": "1",
+    "gpu_work_started": false,
+    "HF_HUB_OFFLINE": "1",
+    "TRANSFORMERS_OFFLINE": "1",
+    "WANDB_MODE": "offline"
   },
-  "data_workflow": {
-    "http_resume_and_checksum_tests": true,
-    "bounded_retries_and_writer_locks": true,
-    "atomic_safe_hdf5_extraction": true,
-    "empty_folder_download_train_evaluate": true,
-    "live_pinned_huggingface_urls": {
-      "pusht": 200,
-      "cube": 200,
-      "tworoom": 200
-    },
-    "live_ogbench_validation_download_checksum_verified": true,
-    "official_ogbench_limited_export": {
-      "train_episodes": 1,
-      "validation_episodes": 1,
-      "source_states_and_actions_checked": true,
-      "limited_data_rejected_by_full_training": true
-    }
-  },
-  "portability": {
-    "packaged_environment_files": 11,
-    "wheel_config_discovery_from_other_working_directory": true,
-    "locked_dependency_resolution": true
-  },
-  "parcc_checkpoint_compatibility": {
-    "exact": true,
-    "maximum_errors": {
-      "fourier_predicted_emb": 0.0,
-      "lewm_predicted_emb": 0.0,
-      "dinowm_predicted_emb": 0.0,
-      "dinowm_predicted_pixels_emb": 0.0,
-      "dinowm_predicted_action_emb": 0.0
-    },
-    "input": "Recorded validation images/actions, Fourier context1 and LeWM/DINO context3, three future five-action blocks",
-    "reference": "Original PARCC ablation-code snapshot c09e08abc5a0f12ac5a77aee53c4df0ea9e3d60c547dbcb34e105ac64f5974e3",
-    "scope": "Deterministic CPU rollout probe, not a full benchmark rerun"
-  },
-  "tworoom_existing_weights": {
-    "seeds": [
-      42,
-      43,
-      44
-    ],
-    "strict_load_and_deterministic_inference_probe_exact": true,
-    "single_five_step_endpoint_per_clip": true,
-    "three_endpoint_training_claim": false
-  },
-  "limits": [
-    "The cleaned checkout is newer than the frozen PARCC training snapshots. Exact resume requires the original source/dependency identity and full resume checkpoint.",
-    "Deterministic rollout probes and short pipeline tests do not reproduce a complete benchmark or prove convergence. Longer PointMaze pilot results are recorded outside Git.",
-    "Full acceptance across all experimental adapters and cluster GPU configurations remains incomplete. Native-force history dynamics support CEM; single-state SQP/TV-LQR cannot substitute."
+  "limitations": [
+    "The complete native-simulator benchmark matrix, model training, and GPU speed measurements were not rerun for this publication check.",
+    "A fresh-machine installation was not executed in this check; the dependency lock resolves and the staged CI template specifies a frozen installation but is not enabled.",
+    "Each worker and frozen experiment still requires its own simulator, source, dependency, checkpoint and protocol qualification.",
+    "Existing exact-resume experiments retain their frozen source and full checkpoints; this working tree must not replace them implicitly.",
+    "An original-project license has not been selected. Existing upstream and adapted-asset license notices are retained.",
+    "The historical campaign-specific validation receipt is retained in the private migration evidence; its old job statuses and source hashes are not current release evidence."
   ],
-  "training_reader": {
-    "implementation": "project-owned selected-frame HDF5 proxy; native reader resolution and indexing reused",
-    "model_families": [
-      "fourier",
-      "lewm",
-      "dinowm"
-    ],
-    "images_and_dense_native_commands_bitwise_equal": true,
-    "dense_current_proprioception_preserved": true,
-    "adjacent_history_padding_equal": true,
-    "spawn_workers_checked": [
-      0,
-      2
-    ],
-    "short_training_weights_bitwise_equal_for_all_three_families": true,
-    "exact_interrupted_training_recovery": true,
-    "non_hdf5_reader_unchanged": true,
-    "local_throughput_pilot": {
-      "model": "fourier",
-      "environment": "pointmaze",
-      "batch_size": 128,
-      "workers": 2,
-      "precision": "bf16-mixed",
-      "timed_steps": 9,
-      "original_step_ms": 590.9569466667664,
-      "selected_step_ms": 349.07534644783783,
-      "speedup": 1.6929208913785974,
-      "final_loss_equal": true,
-      "scope": "One-episode official-release smoke export, warm local cache, RTX3090Ti, optimizer lr=0, no Lightning/checkpoint overhead; concurrent local work possible. Not a PARCC or full-campaign speed claim."
-    }
+  "publication_cpu_checks_passed": true,
+  "qualified_compatibility_repairs": [
+    "Explicit command-dtype constants keep legacy projected GN float32 scans valid when another JAX planner enables x64; regression covers analytic and autodiff modes.",
+    "Robotics export supports optional feedback and horizon telemetry on valid minimal CEM policies, matching generic evaluator defaults; complete command-budget tests pass."
+  ],
+  "tested_python_source_identity": {
+    "files": 94,
+    "path_and_sha256_digest": "f738f9007e8a0f42acfe51ca0b44228060821f9af82695ba1074d6fc088937a7",
+    "algorithm": "SHA256 over ordered relative path + NUL + binary SHA256(file), source modules then tests"
   }
 }

@@ -6,6 +6,8 @@ import os
 from pathlib import Path
 import subprocess
 import tempfile
+import time
+from functools import lru_cache
 
 UPSTREAM_COMMIT = "21446f1ede6d5284e981bd7b47f432b994e6d812"
 UPSTREAM_TREE = "b4ea0f6e08ddd22c2fc74344de2f5577b9f563ed"
@@ -73,10 +75,34 @@ def fingerprint(value):
 
 
 def file_hash(path):
+    path=Path(path).resolve()
+    stat=path.stat()
+    identity=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+    # Filesystems can coalesce timestamps for rapid same-size writes. Never
+    # reuse a digest for a file whose change timestamp is still recent.
+    if time.time_ns()-stat.st_ctime_ns<2_000_000_000:
+        return _hash_stream(str(path),identity)
+    return _file_hash_cached(str(path),identity)
+
+
+@lru_cache(maxsize=256)
+def _file_hash_cached(path, identity):
+    """Avoid re-reading immutable releases for every configuration in a campaign.
+
+    Atomic replacement, same-size edits and restored mtimes invalidate this
+    process-local cache through inode/ctime. Never cache by filename alone.
+    """
+    return _hash_stream(path,identity)
+
+
+def _hash_stream(path,identity):
     h = hashlib.sha256()
     with Path(path).open("rb") as f:
         for block in iter(lambda: f.read(8 << 20), b""):
             h.update(block)
+    stat=Path(path).stat()
+    after=(stat.st_dev,stat.st_ino,stat.st_size,stat.st_mtime_ns,stat.st_ctime_ns)
+    if after!=identity:raise RuntimeError('File changed while verifying: '+path)
     return h.hexdigest()
 
 
